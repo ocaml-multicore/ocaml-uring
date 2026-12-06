@@ -428,7 +428,7 @@ ocaml_uring_submit_write_fixed_byte(value* values, int argc) {
 // buffer. Caller must ensure the buffers pointed to by v_sketch_ptr are not
 // GC'd until the job is finished.
 value /* noalloc */
-ocaml_uring_submit_readv_fixed(value v_uring, value v_fd, value v_id, value v_sketch_ptr, value v_fileoff) {
+ocaml_uring_submit_readv_fixed_native(value v_uring, value v_fd, value v_id, value v_sketch_ptr, value v_fileoff, value v_rw_flags) {
   struct io_uring *ring = Ring_val(v_uring);
   struct io_uring_sqe *sqe = io_uring_get_sqe(ring);
   struct iovec *iovs = Sketch_ptr_val(v_sketch_ptr);
@@ -437,9 +437,20 @@ ocaml_uring_submit_readv_fixed(value v_uring, value v_fd, value v_id, value v_sk
   if (sqe == NULL)
     return (Val_false);
   dprintf("submit_readv_fixed: %zu ents len[0] %lu off %ld\n", len, iovs[0].iov_len, Int63_val(v_fileoff));
-  io_uring_prep_readv_fixed(sqe, Int_val(v_fd), iovs, len, Int63_val(v_fileoff), 0, 0);
+  io_uring_prep_readv_fixed(sqe, Int_val(v_fd), iovs, len, Int63_val(v_fileoff), Int_val(v_rw_flags), 0);
   io_uring_sqe_set_data(sqe, (void *)Long_val(v_id));
   return (Val_true);
+}
+
+value
+ocaml_uring_submit_readv_fixed_byte(value* values, int argc) {
+  return ocaml_uring_submit_readv_fixed_native(
+			  values[0],
+			  values[1],
+			  values[2],
+			  values[3],
+			  values[4],
+			  values[5]);
 }
 
 // Vectored write from registered (fixed) buffers at index 0.
@@ -447,7 +458,7 @@ ocaml_uring_submit_readv_fixed(value v_uring, value v_fd, value v_id, value v_sk
 // buffer. Caller must ensure the buffers pointed to by v_sketch_ptr are not
 // GC'd until the job is finished.
 value /* noalloc */
-ocaml_uring_submit_writev_fixed(value v_uring, value v_fd, value v_id, value v_sketch_ptr, value v_fileoff) {
+ocaml_uring_submit_writev_fixed_native(value v_uring, value v_fd, value v_id, value v_sketch_ptr, value v_fileoff, value v_rw_flags) {
   struct io_uring *ring = Ring_val(v_uring);
   struct io_uring_sqe *sqe = io_uring_get_sqe(ring);
   struct iovec *iovs = Sketch_ptr_val(v_sketch_ptr);
@@ -456,9 +467,20 @@ ocaml_uring_submit_writev_fixed(value v_uring, value v_fd, value v_id, value v_s
   if (sqe == NULL)
     return (Val_false);
   dprintf("submit_writev_fixed: %zu ents len[0] %lu off %ld\n", len, iovs[0].iov_len, Int63_val(v_fileoff));
-  io_uring_prep_writev_fixed(sqe, Int_val(v_fd), iovs, len, Int63_val(v_fileoff), 0, 0);
+  io_uring_prep_writev_fixed(sqe, Int_val(v_fd), iovs, len, Int63_val(v_fileoff), Int_val(v_rw_flags), 0);
   io_uring_sqe_set_data(sqe, (void *)Long_val(v_id));
   return (Val_true);
+}
+
+value
+ocaml_uring_submit_writev_fixed_byte(value* values, int argc) {
+  return ocaml_uring_submit_writev_fixed_native(
+			  values[0],
+			  values[1],
+			  values[2],
+			  values[3],
+			  values[4],
+			  values[5]);
 }
 
 value /* noalloc */

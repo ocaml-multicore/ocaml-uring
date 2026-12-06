@@ -566,6 +566,24 @@ submission:
 Exception: Invalid_argument "Buffer does not belong to ring's fixed buffer!".
 # Uring.writev_fixed t ~file_offset:Int63.minus_one w [ Cstruct.of_string "x" ] `Write;;
 Exception: Invalid_argument "Buffer does not belong to ring's fixed buffer!".
+# test_requires Uring.Op.readv_fixed "Need Linux >= 6.15 for readv_fixed";;
+- : unit = ()
+# Uring.readv_fixed t ~file_offset:Int63.zero ~flags:(Uring.Rw_flags.of_int 0x40000000) fd
+    [ Cstruct.of_bigarray fbuf ~off:0 ~len:4 ] `Read;;
+- : [ `Read | `Write ] Uring.job option = Some <abstr>
+# Uring.submit t;;
+- : int = 1
+# consume_int ~fn:"readv_fixed" t;;
+Exception: Unix.Unix_error(Unix.EOPNOTSUPP, "readv_fixed", "")
+# test_requires Uring.Op.writev_fixed "Need Linux >= 6.15 for writev_fixed";;
+- : unit = ()
+# Uring.writev_fixed t ~file_offset:Int63.minus_one ~flags:(Uring.Rw_flags.of_int 0x40000000) w
+    [ Cstruct.of_bigarray fbuf ~off:0 ~len:4 ] `Write;;
+- : [ `Read | `Write ] Uring.job option = Some <abstr>
+# Uring.submit t;;
+- : int = 1
+# consume_int ~fn:"writev_fixed" t;;
+Exception: Unix.Unix_error(Unix.EOPNOTSUPP, "writev_fixed", "")
 # let fd : unit = Unix.close fd;;
 val fd : unit = ()
 # let r : unit = Unix.close r;;
