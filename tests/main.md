@@ -295,6 +295,27 @@ val retval : Uring.Res.t = 0
 # if not (Uring.Statx.(Mask.mem Mask.dioalign (mask statx))) then assert (Uring.Statx.dio_offset_align statx = 0L);;
 - : unit = ()
 
+# let statx_ext = Uring.Statx.create () in
+  let mask = Uring.Statx.Mask.(mnt_id_unique + subvol + write_atomic) in
+  assert (Option.is_some (Uring.statx t ~mask "test-openat" statx_ext Uring.Statx.Flags.empty `Statx));
+  assert (Uring.submit t = 1);
+  let _, res = consume t in
+  assert (Uring.Res.int_exn res "statx" "test-openat" = 0);
+  let got = Uring.Statx.mask statx_ext in
+  if Uring.Statx.Mask.(mem mnt_id_unique got) then assert (Uring.Statx.mnt_id statx_ext > 0L);
+  if not Uring.Statx.Mask.(mem subvol got) then assert (Uring.Statx.subvol statx_ext = 0L);
+  if not Uring.Statx.Mask.(mem write_atomic got) then (
+    assert (Uring.Statx.atomic_write_unit_min statx_ext = 0L);
+    assert (Uring.Statx.atomic_write_unit_max statx_ext = 0L);
+    assert (Uring.Statx.atomic_write_unit_max_opt statx_ext = 0L);
+    assert (Uring.Statx.atomic_write_segments_max statx_ext = 0L)
+  );
+  ignore (Uring.Statx.Attr.mem_checked
+            ~mask:(Uring.Statx.attributes_mask statx_ext)
+            Uring.Statx.Attr.write_atomic
+            (Uring.Statx.attributes statx_ext) : bool);;
+- : unit = ()
+
 # Int64.compare (Uring.Statx.nlink statx) 1L >= 0;;
 - : bool = true
 # Uring.Statx.size statx = (Unix.LargeFile.stat "test-openat").Unix.LargeFile.st_size;;

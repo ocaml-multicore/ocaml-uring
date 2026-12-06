@@ -176,6 +176,9 @@ let stat_flags c =
         (* Masks *)
         "STATX_MNT_ID", Int, 0x00001000;
         "STATX_DIOALIGN", Int, 0x00002000;
+        "STATX_MNT_ID_UNIQUE", Int, 0x00004000;
+        "STATX_SUBVOL", Int, 0x00008000;
+        "STATX_WRITE_ATOMIC", Int, 0x00010000;
         (* File Attributes *)
         "STATX_ATTR_COMPRESSED", Int, 0x00000004;
         "STATX_ATTR_IMMUTABLE", Int, 0x00000010;
@@ -184,6 +187,7 @@ let stat_flags c =
         "STATX_ATTR_ENCRYPTED", Int, 0x00000800;
         "STATX_ATTR_VERITY", Int, 0x00100000;
         "STATX_ATTR_DAX", Int, 0x00200000;
+        "STATX_ATTR_WRITE_ATOMIC", Int, 0x00400000;
       ]
     in
     let new_flag_prelude =
@@ -251,8 +255,27 @@ let stat_flags c =
   Gen.indent_lines (Gen.hex_module "Attr" attr_flags) @
   ["end"]
 
+let statx_struct_checks c =
+  let prelude = {|#define _GNU_SOURCE
+#include <sys/stat.h>
+#ifndef STATX_TYPE
+#include <linux/stat.h>
+#endif
+|} in
+  let has_field field =
+    C.c_test c ~c_flags:["-I"; include_dir]
+      (prelude ^ Printf.sprintf "int main(void) { struct statx s; (void)s.%s; return 0; }\n" field)
+  in
+  [
+    "HAVE_STX_SUBVOL", has_field "stx_subvol";
+    "HAVE_STX_ATOMIC_WRITE", has_field "stx_atomic_write_unit_min";
+    "HAVE_STX_ATOMIC_WRITE_OPT", has_field "stx_atomic_write_unit_max_opt";
+  ]
+  |> List.filter_map (fun (macro, ok) -> if ok then Some ("#define " ^ macro ^ " 1") else None)
+
 let () =
   C.main ~name:"discover" (fun c ->
+      C.Flags.write_lines "statx_config.h" (statx_struct_checks c);
       C.Flags.write_lines "config.ml" @@ List.flatten @@ List.map (fun f -> f c) [
         toplevel_defs;
         uring_defs;

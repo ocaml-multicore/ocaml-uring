@@ -17,6 +17,7 @@
  */
 
 #include "primitives.h"
+#include "statx_config.h"
 
 #include <endian.h>	/* liburing.h needs this for __BYTE_ORDER */
 #include <liburing.h>
@@ -690,6 +691,81 @@ ocaml_uring_statx_dio_offset_align_native(value v_statx) {
 value
 ocaml_uring_statx_dio_offset_align_bytes(value v_statx) {
   return caml_copy_int64(ocaml_uring_statx_dio_offset_align_native(v_statx));
+}
+
+int64_t
+ocaml_uring_statx_subvol_native(value v_statx) {
+  #ifdef HAVE_STX_SUBVOL // Linux 6.10 and above
+  struct statx *s = Statx_val(v_statx);
+  return s->stx_subvol;
+  #else
+  return 0;
+  #endif
+}
+
+value
+ocaml_uring_statx_subvol_bytes(value v_statx) {
+  return caml_copy_int64(ocaml_uring_statx_subvol_native(v_statx));
+}
+
+int64_t
+ocaml_uring_statx_atomic_write_unit_min_native(value v_statx) {
+  #ifdef HAVE_STX_ATOMIC_WRITE // Linux 6.11 and above
+  struct statx *s = Statx_val(v_statx);
+  return s->stx_atomic_write_unit_min;
+  #else
+  return 0;
+  #endif
+}
+
+value
+ocaml_uring_statx_atomic_write_unit_min_bytes(value v_statx) {
+  return caml_copy_int64(ocaml_uring_statx_atomic_write_unit_min_native(v_statx));
+}
+
+int64_t
+ocaml_uring_statx_atomic_write_unit_max_native(value v_statx) {
+  #ifdef HAVE_STX_ATOMIC_WRITE // Linux 6.11 and above
+  struct statx *s = Statx_val(v_statx);
+  return s->stx_atomic_write_unit_max;
+  #else
+  return 0;
+  #endif
+}
+
+value
+ocaml_uring_statx_atomic_write_unit_max_bytes(value v_statx) {
+  return caml_copy_int64(ocaml_uring_statx_atomic_write_unit_max_native(v_statx));
+}
+
+int64_t
+ocaml_uring_statx_atomic_write_unit_max_opt_native(value v_statx) {
+  #ifdef HAVE_STX_ATOMIC_WRITE_OPT // Linux 6.15 and above
+  struct statx *s = Statx_val(v_statx);
+  return s->stx_atomic_write_unit_max_opt;
+  #else
+  return 0;
+  #endif
+}
+
+value
+ocaml_uring_statx_atomic_write_unit_max_opt_bytes(value v_statx) {
+  return caml_copy_int64(ocaml_uring_statx_atomic_write_unit_max_opt_native(v_statx));
+}
+
+int64_t
+ocaml_uring_statx_atomic_write_segments_max_native(value v_statx) {
+  #ifdef HAVE_STX_ATOMIC_WRITE // Linux 6.11 and above
+  struct statx *s = Statx_val(v_statx);
+  return s->stx_atomic_write_segments_max;
+  #else
+  return 0;
+  #endif
+}
+
+value
+ocaml_uring_statx_atomic_write_segments_max_bytes(value v_statx) {
+  return caml_copy_int64(ocaml_uring_statx_atomic_write_segments_max_native(v_statx));
 }
 
 #define STATX_TIME_GETTER(field) \

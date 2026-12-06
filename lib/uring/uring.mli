@@ -532,8 +532,9 @@ module Rw_flags : sig
 
   val atomic : t
   (** [RWF_ATOMIC]: the write is committed untorn — either fully written or
-      not at all. Requires filesystem and device support; see the
-      [stx_atomic_write_*] fields of [statx]. Since Linux 6.11. *)
+      not at all. Requires filesystem and device support; see
+      {!Statx.Mask.write_atomic} and {!Statx.Attr.write_atomic}.
+      Since Linux 6.11. *)
 
   val dontcache : t
   (** [RWF_DONTCACHE]: buffered I/O that drops the affected pages from the
@@ -755,6 +756,11 @@ module Statx : sig
         @see <https://www.kernel.org/doc/Documentation/filesystems/dax.txt> Direct Access for Files
         @since Linux 5.8 *)
 
+    val write_atomic : t
+    (** The file supports untorn atomic write operations (see {!Rw_flags.atomic}
+        and {!Mask.write_atomic}).
+        @since Linux 6.11 *)
+
     val mem_checked : mask:t -> t -> t -> bool
     (** [mem_checked ~mask attr attrs] is [true] iff [attr] is both supported
         and set, i.e. {!mem} [attr mask] && {!mem} [attr attrs].
@@ -819,10 +825,25 @@ module Statx : sig
     (** Retrieve the birthtime field, accessible afterwards via {!btime_nsec} and {!btime_sec}. *)
 
     val mnt_id : t
-    (** @since Linux 5.8 *)
+    (** Retrieve the 32-bit mount ID in {!Statx.mnt_id} (may be reused after unmount).
+        @since Linux 5.8 *)
 
     val dioalign : t
     (** @since Linux 6.1 *)
+
+    val mnt_id_unique : t
+    (** Retrieve the unique 64-bit mount ID in {!Statx.mnt_id}.
+        @since Linux 6.8 *)
+
+    val subvol : t
+    (** Retrieve the filesystem subvolume ID in {!Statx.subvol}.
+        @since Linux 6.10 *)
+
+    val write_atomic : t
+    (** Retrieve atomic write limits in {!Statx.atomic_write_unit_min},
+        {!Statx.atomic_write_unit_max}, {!Statx.atomic_write_unit_max_opt}, and
+        {!Statx.atomic_write_segments_max}.
+        @since Linux 6.11 *)
   end
 
   val blksize : t -> Int64.t
@@ -847,13 +868,29 @@ module Statx : sig
   (** The set of fields the kernel actually filled in. *)
   
   val mnt_id : t -> Int64.t
-  (** See {! Mask.mnt_id}. *)
+  (** See {!Mask.mnt_id} and {!Mask.mnt_id_unique}. *)
 
   val dio_mem_align : t -> Int64.t
   (** See {! Mask.dioalign}. *)
 
   val dio_offset_align : t -> Int64.t
   (** See {! Mask.dioalign}. *)
+
+  val subvol : t -> Int64.t
+  (** Subvolume identifier. See {!Mask.subvol}. *)
+
+  val atomic_write_unit_min : t -> Int64.t
+  (** Minimum atomic write unit in bytes. See {!Mask.write_atomic}. *)
+
+  val atomic_write_unit_max : t -> Int64.t
+  (** Maximum atomic write unit in bytes. See {!Mask.write_atomic}. *)
+
+  val atomic_write_unit_max_opt : t -> Int64.t
+  (** Optimised maximum atomic write unit in bytes (0 if not reported).
+      See {!Mask.write_atomic}. *)
+
+  val atomic_write_segments_max : t -> Int64.t
+  (** Maximum atomic write segment (iovec) count. See {!Mask.write_atomic}. *)
 
   val atime_sec : t -> int64
   val btime_sec : t -> int64
