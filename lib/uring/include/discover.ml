@@ -177,6 +177,10 @@ let stat_flags c =
         (* Masks *)
         "STATX_MNT_ID", Int, 0x00001000;
         "STATX_DIOALIGN", Int, 0x00002000;
+        "STATX_MNT_ID_UNIQUE", Int, 0x00004000;
+        "STATX_SUBVOL", Int, 0x00008000;
+        "STATX_WRITE_ATOMIC", Int, 0x00010000;
+        "STATX_DIO_READ_ALIGN", Int, 0x00020000;
         (* File Attributes *)
         "STATX_ATTR_COMPRESSED", Int, 0x00000004;
         "STATX_ATTR_IMMUTABLE", Int, 0x00000010;
@@ -185,6 +189,7 @@ let stat_flags c =
         "STATX_ATTR_ENCRYPTED", Int, 0x00000800;
         "STATX_ATTR_VERITY", Int, 0x00100000;
         "STATX_ATTR_DAX", Int, 0x00200000;
+        "STATX_ATTR_WRITE_ATOMIC", Int, 0x00400000;
       ]
     in
     let new_flag_prelude =
@@ -252,8 +257,31 @@ let stat_flags c =
   Gen.indent_lines (Gen.hex_module "Attr" attr_flags) @
   ["end"]
 
+let statx_struct_checks c =
+  let prelude = {|#define _GNU_SOURCE
+#include <sys/stat.h>
+#ifndef STATX_TYPE
+#include <linux/stat.h>
+#endif
+|} in
+  List.map (fun field ->
+    let ok =
+      C.c_test c ~c_flags:["-I"; include_dir]
+        (prelude ^ Printf.sprintf "int main(void) { struct statx s; (void)s.%s; return 0; }\n" field)
+    in
+    Printf.sprintf "#define STX_OPT_%s(s) %s" field (if ok then "((s)->" ^ field ^ ")" else "0")
+  ) [
+    "stx_subvol";
+    "stx_atomic_write_unit_min";
+    "stx_atomic_write_unit_max";
+    "stx_atomic_write_unit_max_opt";
+    "stx_atomic_write_segments_max";
+    "stx_dio_read_offset_align";
+  ]
+
 let () =
   C.main ~name:"discover" (fun c ->
+      C.Flags.write_lines "statx_config.h" (statx_struct_checks c);
       C.Flags.write_lines "config.ml" @@ List.flatten @@ List.map (fun f -> f c) [
         toplevel_defs;
         uring_defs;
