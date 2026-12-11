@@ -524,7 +524,7 @@ Read "A test file" into two slices of the fixed buffer (at offsets 0 and 64):
 # test_requires Uring.Op.readv_fixed "Need Linux >= 6.15 for readv_fixed";;
 - : unit = ()
 
-# Uring.readv_fixed t ~file_offset:Int63.zero fd
+# Uring.readv_fixed t ~file_offset:Int63.zero ~flags:Uring.Rw_flags.empty fd
     [ Cstruct.of_bigarray fbuf ~off:0 ~len:4; Cstruct.of_bigarray fbuf ~off:64 ~len:7 ] `Read;;
 - : [ `Read | `Write ] Uring.job option = Some <abstr>
 # Uring.submit t;;
@@ -566,6 +566,36 @@ submission:
 Exception: Invalid_argument "Buffer does not belong to ring's fixed buffer!".
 # Uring.writev_fixed t ~file_offset:Int63.minus_one w [ Cstruct.of_string "x" ] `Write;;
 Exception: Invalid_argument "Buffer does not belong to ring's fixed buffer!".
+```
+
+With `Rw_flags.append`, a write at offset zero appends to a nonempty file:
+
+```ocaml
+# test_requires Uring.Op.writev_fixed "Need Linux >= 6.15 for writev_fixed";;
+- : unit = ()
+# let path, oc = Filename.open_temp_file "uring-append" ".txt";;
+val path : string = ...
+val oc : out_channel = <abstr>
+# output_char oc 'A'; flush oc;;
+- : unit = ()
+# fbuf.{0} <- 'B';;
+- : unit = ()
+# Uring.writev_fixed t ~file_offset:Int63.zero ~flags:Uring.Rw_flags.append
+    (Unix.descr_of_out_channel oc) [ Cstruct.of_bigarray fbuf ~off:0 ~len:1 ] `Write;;
+- : [ `Read | `Write ] Uring.job option = Some <abstr>
+# Uring.submit t;;
+- : int = 1
+# consume_int ~fn:"writev_fixed" t;;
+- : [ `Read | `Write ] * int = (`Write, 1)
+# close_out oc;;
+- : unit = ()
+# In_channel.with_open_bin path In_channel.input_all;;
+- : string = "AB"
+# Unix.unlink path;;
+- : unit = ()
+```
+
+```ocaml
 # let fd : unit = Unix.close fd;;
 val fd : unit = ()
 # let r : unit = Unix.close r;;
