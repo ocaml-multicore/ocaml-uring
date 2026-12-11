@@ -194,6 +194,11 @@ module Statx = struct
   external mnt_id : t -> (int64 [@unboxed]) = "ocaml_uring_statx_mnt_id_bytes" "ocaml_uring_statx_mnt_id_native" [@@noalloc]
   external dio_mem_align : t -> (int64 [@unboxed]) = "ocaml_uring_statx_dio_mem_align_bytes" "ocaml_uring_statx_dio_mem_align_native" [@@noalloc]
   external dio_offset_align : t -> (int64 [@unboxed]) = "ocaml_uring_statx_dio_offset_align_bytes" "ocaml_uring_statx_dio_offset_align_native" [@@noalloc]
+  external subvol : t -> (int64 [@unboxed]) = "ocaml_uring_statx_subvol_bytes" "ocaml_uring_statx_subvol_native" [@@noalloc]
+  external atomic_write_unit_min : t -> (int64 [@unboxed]) = "ocaml_uring_statx_atomic_write_unit_min_bytes" "ocaml_uring_statx_atomic_write_unit_min_native" [@@noalloc]
+  external atomic_write_unit_max : t -> (int64 [@unboxed]) = "ocaml_uring_statx_atomic_write_unit_max_bytes" "ocaml_uring_statx_atomic_write_unit_max_native" [@@noalloc]
+  external atomic_write_unit_max_opt : t -> (int64 [@unboxed]) = "ocaml_uring_statx_atomic_write_unit_max_opt_bytes" "ocaml_uring_statx_atomic_write_unit_max_opt_native" [@@noalloc]
+  external atomic_write_segments_max : t -> (int64 [@unboxed]) = "ocaml_uring_statx_atomic_write_segments_max_bytes" "ocaml_uring_statx_atomic_write_segments_max_native" [@@noalloc]
 
   external atime_sec : t -> (int64 [@unboxed]) = "ocaml_uring_statx_atime_sec_bytes" "ocaml_uring_statx_atime_sec_native" [@@noalloc]
   external btime_sec : t -> (int64 [@unboxed]) = "ocaml_uring_statx_btime_sec_bytes" "ocaml_uring_statx_btime_sec_native" [@@noalloc]
