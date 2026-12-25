@@ -236,8 +236,7 @@ value
 ocaml_uring_make_open_how(value v_flags, value v_mode, value v_resolve, value v_path) {
   CAMLparam1(v_path);
   CAMLlocal1(v);
-  if (!caml_string_is_c_safe(v_path))
-    caml_invalid_argument("ocaml_uring_make_open_how: path is not C-safe");
+  caml_unix_check_path(v_path, "openat2");
   size_t path_len = caml_string_length(v_path) + 1;
   struct open_how_data *data;
   v = caml_alloc_custom_mem(&open_how_ops, sizeof(struct open_how_data *), sizeof(struct open_how_data) + path_len);
@@ -1081,14 +1080,14 @@ ocaml_uring_submit_socket_byte(value *argv, int argn __attribute__((unused))) {
   return ocaml_uring_submit_socket_native(argv[0], argv[1], argv[2], argv[3], argv[4], argv[5]);
 }
 
-// Returns false if v_string contains a NUL (the copy would be truncated).
+// Caller must ensure v_string contains no NUL bytes.
 value /* noalloc */
 ocaml_uring_set_string(value v_sketch_ptr, value v_string)
 {
   char *dst = Sketch_ptr_val(v_sketch_ptr);
   mlsize_t len = caml_string_length(v_string);
-  char *end = memccpy(dst, String_val(v_string), 0, len + 1);
-  return Val_bool(end == dst + len + 1);
+  memcpy(dst, String_val(v_string), len + 1);
+  return Val_unit;
 }
 
 // Caller must ensure the path pointed to by v_sketch_ptr is not GC'd until the job is finished.

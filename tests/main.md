@@ -1445,8 +1445,7 @@ val check : unit -> bool * bool = <fun>
 - : unit Uring.job option = Some <abstr>
 
 # Uring.unlink t ~dir:false "test-file\000suffix" ();;
-Exception:
-Invalid_argument "Uring: string \"test-file\\000suffix\" contains a NUL byte".
+Exception: Unix.Unix_error(Unix.ENOENT, "unlinkat", "test-file\000suffix")
 # Uring.active_ops t;;
 - : int = 1
 # Uring.unlink t ~dir:true "test-dir" ();;
@@ -1776,4 +1775,79 @@ val t : unit Uring.t = <abstr>
 
 # Uring.exit t;;
 - : unit = ()
+```
+
+## Paths containing NUL
+
+All operations taking filesystem paths reject NUL bytes consistently with
+`Unix.Unix_error (Unix.ENOENT, op, path)` (matching OCaml's `Unix` module),
+without queueing a job or consuming sketch buffer space:
+
+```ocaml
+# let t : unit Uring.t = Uring.create ~queue_depth:2 ();;
+val t : unit Uring.t = <abstr>
+
+# let bad = "foo\000bar";;
+val bad : string = "foo\000bar"
+
+# let expect_enoent expected_op fn =
+    match fn () with
+    | _ -> failwith ("expected ENOENT for " ^ expected_op)
+    | exception Unix.Unix_error (Unix.ENOENT, op, arg) ->
+      assert (op = expected_op);
+      assert (arg = bad)
+  in
+  let st = Uring.Statx.create () in
+  let sock = Unix.(socket PF_UNIX SOCK_DGRAM 0) in
+  Fun.protect ~finally:(fun () -> Unix.close sock) @@ fun () ->
+  expect_enoent "openat2" (fun () ->
+    Uring.openat2 t ~access:`R ~flags:Uring.Open_flags.empty ~perm:0 ~resolve:Uring.Resolve.empty bad ());
+  expect_enoent "statx" (fun () ->
+    Uring.statx t ~mask:Uring.Statx.Mask.basic_stats bad st Uring.Statx.Flags.empty ());
+  expect_enoent "unlinkat" (fun () ->
+    Uring.unlink t ~dir:false bad ());
+  expect_enoent "unlinkat" (fun () ->
+    Uring.unlink t ~dir:true bad ());
+  expect_enoent "mkdirat" (fun () ->
+    Uring.mkdirat t ~mode:0o700 bad ());
+  expect_enoent "linkat" (fun () ->
+    Uring.linkat t ~flags:Uring.Linkat_flags.empty ~old_path:bad ~new_path:"ok" ());
+  expect_enoent "linkat" (fun () ->
+    Uring.linkat t ~flags:Uring.Linkat_flags.empty ~old_path:"ok" ~new_path:bad ());
+  expect_enoent "renameat" (fun () ->
+    Uring.renameat t ~old_path:bad ~new_path:"ok" ());
+  expect_enoent "renameat" (fun () ->
+    Uring.renameat t ~old_path:"ok" ~new_path:bad ());
+  expect_enoent "symlinkat" (fun () ->
+    Uring.symlinkat t ~target:bad ~link_path:"ok" ());
+  expect_enoent "symlinkat" (fun () ->
+    Uring.symlinkat t ~target:"ok" ~link_path:bad ());
+  expect_enoent "" (fun () ->
+    Uring.bind t sock (Unix.ADDR_UNIX bad) ());
+  expect_enoent "" (fun () ->
+    Uring.connect t sock (Unix.ADDR_UNIX bad) ());
+  expect_enoent "" (fun () ->
+    Uring.send_msg t sock ~dst:(Unix.ADDR_UNIX bad) [Cstruct.of_string "hi"] ());;
+- : unit = ()
+
+# let stats = Uring.get_debug_stats t in
+  stats.active_ops, stats.sketch_used;;
+- : int * int = (0, 0)
+
+# Uring.exit t;;
+- : unit = ()
+```
+
+Using an exited ring raises `Invalid_argument` before validating paths or
+addresses:
+
+```ocaml
+# let st = Uring.Statx.create () in
+  Uring.statx t ~mask:Uring.Statx.Mask.basic_stats bad st Uring.Statx.Flags.empty ();;
+Exception:
+Invalid_argument "Can't use ring after Uring.exit has been called".
+
+# Uring.openat2 t ~access:`R ~flags:Uring.Open_flags.empty ~perm:0 ~resolve:Uring.Resolve.empty bad ();;
+Exception:
+Invalid_argument "Can't use ring after Uring.exit has been called".
 ```
