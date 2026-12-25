@@ -371,7 +371,8 @@ val openat2 : 'a t ->
     @param access controls whether the file is opened for reading, writing, or both
     @param flags are the usual open flags
     @param perm sets the access control bits for newly created files (subject to the process's umask)
-    @param resolve controls how the pathname is resolved. *)
+    @param resolve controls how the pathname is resolved.
+    @raise Unix.Unix_error with [Unix.ENOENT] if [path] contains a NUL byte *)
 
 module Linkat_flags : sig
   include FLAGS
@@ -397,7 +398,8 @@ val linkat : 'a t ->
     @param old_dir_fd If provided and [old_path] is a relative path, it is interpreted relative to [old_dir_fd].
     @param new_dir_fd If provided and [new_path] is a relative path, it is interpreted relative to [new_dir_fd].
     @param old_path Path of the already-existing link.
-    @param new_path Path for the newly created link. *)
+    @param new_path Path for the newly created link.
+    @raise Unix.Unix_error with [Unix.ENOENT] if [old_path] or [new_path] contains a NUL byte *)
 
 (** Flags that can be passed to {!renameat}. See renameat2(2) for details. *)
 module Rename_flags : sig
@@ -429,7 +431,8 @@ val renameat : 'a t ->
     @param new_dir_fd If provided and [new_path] is relative, it is interpreted relative to [new_dir_fd].
     @param flags Rename behaviour (see {!Rename_flags}); defaults to none.
     @param old_path Path of the existing entry.
-    @param new_path New path for the entry. *)
+    @param new_path New path for the entry.
+    @raise Unix.Unix_error with [Unix.ENOENT] if [old_path] or [new_path] contains a NUL byte *)
 
 val symlinkat : 'a t -> target:string -> ?dir_fd:Unix.file_descr -> link_path:string -> 'a -> 'a job option
 (** [symlinkat t ~target ~link_path] creates a symbolic link at [link_path]
@@ -454,19 +457,22 @@ val symlinkat : 'a t -> target:string -> ?dir_fd:Unix.file_descr -> link_path:st
                   resolved against it.
     @param target The string the new symlink will contain (its target path).
     @param link_path Path at which to create the symlink.
-    @return [None] if the submission queue is full; otherwise [Some job] *)
+    @return [None] if the submission queue is full; otherwise [Some job]
+    @raise Unix.Unix_error with [Unix.ENOENT] if [target] or [link_path] contains a NUL byte *)
 
 val unlink : 'a t -> dir:bool -> ?fd:Unix.file_descr -> string -> 'a -> 'a job option
 (** [unlink t ~dir ~fd path] removes the directory entry [path], which is resolved relative to [fd].
     If [fd] is not given, then the current working directory is used.
     If [path] is a symlink, the link is removed, not the target.
     @param dir If [true], this acts like [rmdir] (only removing empty directories).
-               If [false], it acts like [unlink] (only removing non-directories). *)
+               If [false], it acts like [unlink] (only removing non-directories).
+    @raise Unix.Unix_error with [Unix.ENOENT] if [path] contains a NUL byte *)
 
 val mkdirat : 'a t -> mode:Unix.file_perm -> ?fd:Unix.file_descr -> string -> 'a -> 'a job option
 (** [mkdirat t ~mode ~fd path] makes a directory [path], which is resolved relative to [fd].
     If [fd] is not given, then the current working directory is used.
-    @param mode The mode used to create the directory. *)
+    @param mode The mode used to create the directory.
+    @raise Unix.Unix_error with [Unix.ENOENT] if [path] contains a NUL byte *)
 
 module Poll_mask : sig
   include FLAGS
@@ -875,7 +881,8 @@ end
 
 val statx : 'a t -> ?fd:Unix.file_descr -> mask:Statx.Mask.t -> string -> Statx.t -> Statx.Flags.t -> 'a -> 'a job option
 (** [statx t ?fd ~mask path stat flags] stats [path], which is resolved relative to [fd]
-    (or the current directory if [fd] is not given). *)
+    (or the current directory if [fd] is not given).
+    @raise Unix.Unix_error with [Unix.ENOENT] if [path] contains a NUL byte *)
 
 val bind : 'a t -> Unix.file_descr -> Unix.sockaddr -> 'a -> 'a job option
 (** [bind t fd addr d] will submit a request to bind socket [fd] to network address [addr].
@@ -884,7 +891,8 @@ val bind : 'a t -> Unix.file_descr -> Unix.sockaddr -> 'a -> 'a job option
     with [Unix.SOCK_NONBLOCK] to work well with io_uring. The completion will have
     [result = 0] on success, or a negative error code on failure.
 
-    @return [None] if the submission queue is full; otherwise [Some job] *)
+    @return [None] if the submission queue is full; otherwise [Some job]
+    @raise Unix.Unix_error if [addr] is a Unix-domain socket path that is too long or contains a NUL byte *)
 
 val listen : 'a t -> Unix.file_descr -> int -> 'a -> 'a job option
 (** [listen t fd backlog d] will submit a request to mark socket [fd] as passive,
@@ -908,7 +916,8 @@ val connect : 'a t -> Unix.file_descr -> Unix.sockaddr -> 'a -> 'a job option
     in progress, then completes with [result = 0] when established or a
     negative error code on failure.
 
-    @return [None] if the submission queue is full; otherwise [Some job] *)
+    @return [None] if the submission queue is full; otherwise [Some job]
+    @raise Unix.Unix_error if [addr] is a Unix-domain socket path that is too long or contains a NUL byte *)
 
 (** Holder for the peer's address in {!accept}. *)
 module Sockaddr : sig
@@ -1029,7 +1038,8 @@ val send_msg : ?fds:Unix.file_descr list -> ?dst:Unix.sockaddr -> 'a t -> Unix.f
     @param dst Destination address for unconnected sockets
     @param fds File descriptors to send via SCM_RIGHTS (Unix domain sockets only)
     @return [None] if the submission queue is full; otherwise [Some job]
-    @raise Invalid_argument if [List.length buffs > Uring.iov_max] *)
+    @raise Invalid_argument if [List.length buffs > Uring.iov_max]
+    @raise Unix.Unix_error if [dst] is a Unix-domain socket path that is too long or contains a NUL byte *)
 
 val recv_msg : 'a t -> Unix.file_descr -> Msghdr.t -> 'a -> 'a job option
 (** [recv_msg t fd msghdr d] will submit a [recvmsg(2)] request. If the request is
