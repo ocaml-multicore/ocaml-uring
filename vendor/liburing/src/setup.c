@@ -12,6 +12,8 @@
 #define KERN_MAX_ENTRIES	32768
 #define KERN_MAX_CQ_ENTRIES	(2 * KERN_MAX_ENTRIES)
 
+#define KRING_SIZE		64
+
 static inline int __fls(int x)
 {
 	if (!x)
@@ -162,6 +164,32 @@ err:
 }
 
 /*
+ * Directly map SQ slots to SQEs. Use the entry count in 'p' that sized the
+ * mapping, as the ring in the kernel may have been resized since.
+ */
+static void io_uring_init_sq_array(const struct io_uring_params *p,
+				   struct io_uring_sq *sq)
+{
+	unsigned index;
+
+	if (p->flags & IORING_SETUP_NO_SQARRAY)
+		return;
+	for (index = 0; index < p->sq_entries; index++)
+		sq->array[index] = index;
+}
+
+/*
+ * IOPOLL always needs to enter, except if SQPOLL is set as well.
+ * Use an internal flag to check for this.
+ */
+static void io_uring_init_cq_enter(struct io_uring *ring)
+{
+	if ((ring->flags & (IORING_SETUP_IOPOLL|IORING_SETUP_SQPOLL)) ==
+			IORING_SETUP_IOPOLL)
+		ring->int_flags |= INT_FLAG_CQ_ENTER;
+}
+
+/*
  * For users that want to specify sq_thread_cpu or sq_thread_idle, this
  * interface is a convenient helper for mmap()ing the rings.
  * Returns -errno on error, or zero on success.  On success, 'ring'
@@ -175,9 +203,11 @@ __cold int io_uring_queue_mmap(int fd, struct io_uring_params *p,
 	memset(ring, 0, sizeof(*ring));
 	ret = io_uring_mmap(fd, p, &ring->sq, &ring->cq);
 	if (!ret) {
+		io_uring_init_sq_array(p, &ring->sq);
 		ring->flags = p->flags;
 		ring->features = p->features;
 		ring->ring_fd = ring->enter_ring_fd = fd;
+		io_uring_init_cq_enter(ring);
 	}
 	return ret;
 }
@@ -186,6 +216,25 @@ static size_t io_uring_sqes_size(const struct io_uring *ring)
 {
 	return (ring->sq.ring_entries << io_uring_sqe_shift(ring)) *
 	       sizeof(struct io_uring_sqe);
+}
+
+/*
+ * Size of the SQ/CQ ring region. sq->ring_sz cannot be used for this: for a
+ * ring set up on application provided memory it doubles as a "we own this
+ * mapping" marker for io_uring_unmap_rings() and is zero there. Derive the
+ * length from the ring state instead, like io_uring_sqes_size() does for the
+ * SQE region.
+ */
+static size_t io_uring_rings_size(const struct io_uring *ring)
+{
+	size_t len = KRING_SIZE;
+
+	len += ((size_t) ring->cq.ring_entries << io_uring_cqe_shift(ring)) *
+		sizeof(struct io_uring_cqe);
+	if (!(ring->flags & IORING_SETUP_NO_SQARRAY))
+		len += (size_t) ring->sq.ring_entries * sizeof(unsigned);
+
+	return len;
 }
 
 /*
@@ -200,18 +249,38 @@ __cold int io_uring_ring_dontfork(struct io_uring *ring)
 	if (!ring->sq.ring_ptr || !ring->sq.sqes || !ring->cq.ring_ptr)
 		return -EINVAL;
 
-	len = io_uring_sqes_size(ring);
+	/*
+	 * For a library allocated NO_MMAP ring, sqes_sz is the size of the
+	 * whole mapping, which may be a huge page holding both the SQEs and
+	 * the SQ/CQ rings. madvise() on part of a hugetlb mapping fails with
+	 * -EINVAL, as the VMA cannot be split at a non-huge-page boundary,
+	 * so advise the full mapping and skip the ring region inside it.
+	 * sqes_sz is zero for application provided memory, where the SQE
+	 * size is derived from the ring state instead.
+	 */
+	len = ring->sq.sqes_sz;
+	if (!len)
+		len = io_uring_sqes_size(ring);
 	ret = __sys_madvise(ring->sq.sqes, len, MADV_DONTFORK);
 	if (ret < 0)
 		return ret;
 
-	len = ring->sq.ring_sz;
-	ret = __sys_madvise(ring->sq.ring_ptr, len, MADV_DONTFORK);
-	if (ret < 0)
-		return ret;
+	if (!ring->sq.sqes_sz ||
+	    (uintptr_t) ring->sq.ring_ptr < (uintptr_t) ring->sq.sqes ||
+	    (uintptr_t) ring->sq.ring_ptr - (uintptr_t) ring->sq.sqes >=
+		    ring->sq.sqes_sz) {
+		len = ring->sq.ring_sz;
+		if (!len)
+			len = io_uring_rings_size(ring);
+		ret = __sys_madvise(ring->sq.ring_ptr, len, MADV_DONTFORK);
+		if (ret < 0)
+			return ret;
+	}
 
 	if (ring->cq.ring_ptr != ring->sq.ring_ptr) {
 		len = ring->cq.ring_sz;
+		if (!len)
+			len = io_uring_rings_size(ring);
 		ret = __sys_madvise(ring->cq.ring_ptr, len, MADV_DONTFORK);
 		if (ret < 0)
 			return ret;
@@ -220,17 +289,58 @@ __cold int io_uring_ring_dontfork(struct io_uring *ring)
 	return 0;
 }
 
-#ifndef MAP_HUGE_SHIFT
-#define MAP_HUGE_SHIFT	26
-#endif
-#ifndef MAP_HUGE_2MB
-#define MAP_HUGE_2MB	(21U << MAP_HUGE_SHIFT)
-#endif
 
-/* FIXME */
-static size_t huge_page_size = 2 * 1024 * 1024;
+static size_t get_huge_page_size(void)
+{
+	static size_t hps = 0;
+	char buf[4096];
+	char *p, *end;
+	unsigned long val = 0;
+	ssize_t n;
+	int fd;
 
-#define KRING_SIZE	64
+	if (hps)
+		return hps;
+
+	fd = __sys_open("/proc/meminfo", O_RDONLY, 0);
+	if (fd < 0)
+		goto out;
+
+	n = __sys_read(fd, buf, sizeof(buf) - 1);
+	__sys_close(fd);
+	if (n <= 0)
+		goto out;
+	buf[n] = '\0';
+
+	/*
+	 * Scan line-by-line for "Hugepagesize:".
+	 */
+	p = buf;
+	end = buf + n;
+	while (p < end) {
+		/* Check if this line starts with "Hugepagesize:" (13 chars) */
+		if (p + 13 <= end && !memcmp(p, "Hugepagesize:", 13)) {
+			p += 13;
+			while (p < end && (*p == ' ' || *p == '\t'))
+				p++;
+			val = 0;
+			while (p < end && *p >= '0' && *p <= '9') {
+				val = val * 10 + (*p - '0');
+				p++;
+			}
+			break;
+		}
+		/* Advance to next line */
+		while (p < end && *p != '\n')
+			p++;
+		if (p < end)
+			p++;
+	}
+out:
+	hps = val ? val * 1024 : 2 * 1024 * 1024;
+	return hps;
+}
+
 
 /*
  * Returns negative for error, or number of bytes used in the buffer on success
@@ -261,13 +371,13 @@ static int io_uring_alloc_huge(unsigned entries, struct io_uring_params *p,
 	mem_used = (mem_used + page_size - 1) & ~(page_size - 1);
 
 	/*
-	 * A maxed-out number of CQ entries with IORING_SETUP_CQE32 fills a 2MB
-	 * huge page by itself, so the SQ entries won't fit in the same huge
-	 * page. For SQEs, that shouldn't be possible given KERN_MAX_ENTRIES,
+	 * A maxed-out number of CQ entries with IORING_SETUP_CQE32 can fill a
+	 * single huge page by itself, so the SQ entries won't fit in the same
+	 * huge page. For SQEs, that shouldn't be possible given KERN_MAX_ENTRIES,
 	 * but check that too to future-proof (e.g. against different huge page
 	 * sizes). Bail out early so we don't overrun.
 	 */
-	if (!buf && (sqes_mem > huge_page_size || ring_mem > huge_page_size))
+	if (!buf && (sqes_mem > get_huge_page_size() || ring_mem > get_huge_page_size()))
 		return -ENOMEM;
 
 	if (buf) {
@@ -279,8 +389,8 @@ static int io_uring_alloc_huge(unsigned entries, struct io_uring_params *p,
 		if (sqes_mem <= page_size)
 			buf_size = page_size;
 		else {
-			buf_size = huge_page_size;
-			map_hugetlb = MAP_HUGETLB | MAP_HUGE_2MB;
+			buf_size = get_huge_page_size();
+			map_hugetlb = MAP_HUGETLB;
 		}
 		sqes_size = buf_size;
 		ptr = __sys_mmap(NULL, sqes_size, PROT_READ|PROT_WRITE,
@@ -302,8 +412,8 @@ static int io_uring_alloc_huge(unsigned entries, struct io_uring_params *p,
 		if (ring_mem <= page_size)
 			buf_size = page_size;
 		else {
-			buf_size = huge_page_size;
-			map_hugetlb = MAP_HUGETLB | MAP_HUGE_2MB;
+			buf_size = get_huge_page_size();
+			map_hugetlb = MAP_HUGETLB;
 		}
 		ptr = __sys_mmap(NULL, buf_size, PROT_READ|PROT_WRITE,
 					MAP_SHARED|MAP_ANONYMOUS|map_hugetlb,
@@ -329,8 +439,6 @@ int __io_uring_queue_init_params(unsigned entries, struct io_uring *ring,
 				 size_t buf_size)
 {
 	int fd, ret = 0;
-	unsigned *sq_array;
-	unsigned sq_entries, index;
 
 	memset(ring, 0, sizeof(*ring));
 
@@ -369,18 +477,9 @@ int __io_uring_queue_init_params(unsigned entries, struct io_uring *ring,
 		}
 	} else {
 		io_uring_setup_ring_pointers(p, &ring->sq, &ring->cq);
+		io_uring_init_sq_array(p, &ring->sq);
 	}
 
-	/*
-	 * Directly map SQ slots to SQEs
-	 */
-	sq_entries = ring->sq.ring_entries;
-
-	if (!(p->flags & IORING_SETUP_NO_SQARRAY)) {
-		sq_array = ring->sq.array;
-		for (index = 0; index < sq_entries; index++)
-			sq_array[index] = index;
-	}
 	ring->features = p->features;
 	ring->flags = p->flags;
 	ring->enter_ring_fd = fd;
@@ -390,13 +489,7 @@ int __io_uring_queue_init_params(unsigned entries, struct io_uring *ring,
 	} else {
 		ring->ring_fd = fd;
 	}
-	/*
-	 * IOPOLL always needs to enter, except if SQPOLL is set as well.
-	 * Use an internal flag to check for this.
-	 */
-	if ((ring->flags & (IORING_SETUP_IOPOLL|IORING_SETUP_SQPOLL)) ==
-			IORING_SETUP_IOPOLL)
-		ring->int_flags |= INT_FLAG_CQ_ENTER;
+	io_uring_init_cq_enter(ring);
 
 	return ret;
 }
@@ -602,7 +695,13 @@ __cold ssize_t io_uring_mlock_size_params(unsigned entries,
 	 * it's most likely because it's an older kernel and we have no
 	 * available memlock space. Just continue on, lp.features will still
 	 * be zeroed at this point and we'll do the right thing.
+	 *
+	 * Carry over IORING_SETUP_CLAMP, or the probe fails with -EINVAL for
+	 * an 'entries' value above the kernel limit, and a newer kernel is
+	 * then mistaken for an older one. Other flags are left out, as they
+	 * may fail the probe for reasons unrelated to the kernel version.
 	 */
+	lp.flags = p->flags & IORING_SETUP_CLAMP;
 	ret = io_uring_queue_init_params(entries, &ring, &lp);
 	if (!ret)
 		io_uring_queue_exit(&ring);
@@ -632,34 +731,31 @@ __cold ssize_t io_uring_mlock_size(unsigned entries, unsigned flags)
 
 #if defined(__hppa__)
 static struct io_uring_buf_ring *br_setup(struct io_uring *ring,
-					  unsigned int nentries, int bgid,
-					  unsigned int flags, int *err)
+					  struct io_uring_buf_reg *reg,
+					  int *err)
 {
 	struct io_uring_buf_ring *br;
-	struct io_uring_buf_reg reg;
 	size_t ring_size;
 	off_t off;
 	int lret;
 
-	memset(&reg, 0, sizeof(reg));
-	reg.ring_entries = nentries;
-	reg.bgid = bgid;
-	reg.flags = IOU_PBUF_RING_MMAP;
+	reg->ring_addr = 0;
+	reg->flags |= IOU_PBUF_RING_MMAP;
 
 	*err = 0;
-	lret = io_uring_register_buf_ring(ring, &reg, flags);
+	lret = io_uring_register_buf_ring(ring, reg, 0);
 	if (lret) {
 		*err = lret;
 		return NULL;
 	}
 
-	off = IORING_OFF_PBUF_RING | (unsigned long long) bgid << IORING_OFF_PBUF_SHIFT;
-	ring_size = nentries * sizeof(struct io_uring_buf);
+	off = IORING_OFF_PBUF_RING | (unsigned long long) reg->bgid << IORING_OFF_PBUF_SHIFT;
+	ring_size = reg->ring_entries * sizeof(struct io_uring_buf);
 	br = __sys_mmap(NULL, ring_size, PROT_READ | PROT_WRITE,
 			MAP_SHARED | MAP_POPULATE, ring->ring_fd, off);
 	if (IS_ERR(br)) {
 		*err = PTR_ERR(br);
-		io_uring_unregister_buf_ring(ring, bgid);
+		io_uring_unregister_buf_ring(ring, reg->bgid);
 		return NULL;
 	}
 
@@ -667,16 +763,14 @@ static struct io_uring_buf_ring *br_setup(struct io_uring *ring,
 }
 #else
 static struct io_uring_buf_ring *br_setup(struct io_uring *ring,
-					  unsigned int nentries, int bgid,
-					  unsigned int flags, int *err)
+					  struct io_uring_buf_reg *reg,
+					  int *err)
 {
 	struct io_uring_buf_ring *br;
-	struct io_uring_buf_reg reg;
 	size_t ring_size;
 	int lret;
 
-	memset(&reg, 0, sizeof(reg));
-	ring_size = nentries * sizeof(struct io_uring_buf);
+	ring_size = reg->ring_entries * sizeof(struct io_uring_buf);
 	br = __sys_mmap(NULL, ring_size, PROT_READ | PROT_WRITE,
 			MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
 	if (IS_ERR(br)) {
@@ -684,12 +778,10 @@ static struct io_uring_buf_ring *br_setup(struct io_uring *ring,
 		return NULL;
 	}
 
-	reg.ring_addr = (unsigned long) (uintptr_t) br;
-	reg.ring_entries = nentries;
-	reg.bgid = bgid;
+	reg->ring_addr = (unsigned long) (uintptr_t) br;
 
 	*err = 0;
-	lret = io_uring_register_buf_ring(ring, &reg, flags);
+	lret = io_uring_register_buf_ring(ring, reg, 0);
 	if (lret) {
 		__sys_munmap(br, ring_size);
 		*err = lret;
@@ -700,14 +792,41 @@ static struct io_uring_buf_ring *br_setup(struct io_uring *ring,
 }
 #endif
 
+struct io_uring_buf_ring *io_uring_setup_buf_ring_param(struct io_uring *ring,
+							const struct io_uring_buf_reg *params,
+							int *err)
+{
+	struct io_uring_buf_reg reg;
+	struct io_uring_buf_ring *br;
+
+	reg = *params;
+	br = br_setup(ring, &reg, err);
+	if (br)
+		io_uring_buf_ring_init(br);
+
+	return br;
+}
+
 struct io_uring_buf_ring *io_uring_setup_buf_ring(struct io_uring *ring,
 						  unsigned int nentries,
 						  int bgid, unsigned int flags,
 						  int *err)
 {
+	struct io_uring_buf_reg reg;
 	struct io_uring_buf_ring *br;
 
-	br = br_setup(ring, nentries, bgid, flags, err);
+	if (bgid < 0 || bgid > UINT16_MAX || flags > UINT16_MAX) {
+		*err = -EINVAL;
+		return NULL;
+	}
+
+	reg = (struct io_uring_buf_reg) {
+		.ring_entries = nentries,
+		.bgid = bgid,
+		.flags = flags,
+	};
+
+	br = br_setup(ring, &reg, err);
 	if (br)
 		io_uring_buf_ring_init(br);
 

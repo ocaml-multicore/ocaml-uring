@@ -36,7 +36,7 @@ all the information in a struct that needs copying, it references a registered
 wait index for which previously registered wait region holds information
 about how the wait should be performed. That includes information such as
 the overall timeout, the minimum timeout to be used, and so forth. See
-.BR io_uring_setup_register_region (3)
+.BR io_uring_register_region (3)
 for the details on registered regions, specifically for registered wait
 regions.
 
@@ -56,9 +56,12 @@ If the kernel doesn't support this functionality,
 will be returned. If no events are submitted and the wait operation times
 out, then
 .BR -ETIME
-will be returned.
+will be returned.  Otherwise, see
+.BR io_uring_enter (2)
+for details on the remaining possible error codes.
 
 .SH SEE ALSO
 .BR io_uring_register_region (3) ,
 .BR io_uring_submit_and_wait_min_timeout (3) ,
-.BR io_uring_submit_and_wait_timeout (3)
+.BR io_uring_submit_and_wait_timeout (3) ,
+.BR io_uring_enter (2)
