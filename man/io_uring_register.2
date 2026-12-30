@@ -488,6 +488,66 @@ must be specified in the call to
 
 Available since 5.10.
 
+Restrictions can also be registered for the calling task rather than for a
+ring, by passing -1 as
+.I fd
+and pointing
+.I arg
+at a
+.I struct io_uring_task_restriction
+with
+.I nr_args
+set to 1.
+.PP
+.in +12n
+.EX
+struct io_uring_task_restriction {
+    __u16 flags;
+    __u16 nr_res;
+    __u32 resv[3];
+    struct io_uring_restriction restrictions[];
+};
+.EE
+.in
+.PP
+.in +8n
+.I nr_res
+is the number of entries in
+.IR restrictions ,
+.I flags
+and
+.I resv
+must be zero. Task restrictions apply to every ring the task creates
+afterwards, are inherited by children across
+.BR fork (2),
+and can be registered only once per task. As with
+.BR seccomp (2)
+filters, the caller must either have
+.B CAP_SYS_ADMIN
+or have set
+.BR no_new_privs .
+
+Allowed register opcodes in a task restriction also govern the operations
+that take no ring and are issued with
+.I fd
+set to -1, such as
+.BR IORING_REGISTER_SEND_MSG_RING ,
+.B IORING_REGISTER_QUERY
+and
+.BR IORING_REGISTER_BPF_FILTER .
+Note that
+.B IORING_REGISTER_SEND_MSG_RING
+has no source ring, so it is subject only to the register opcode allowlist
+and not to a restriction on
+.B IORING_OP_MSG_RING
+or to any BPF filter. A sandbox that disallows
+.B IORING_OP_MSG_RING
+should leave
+.B IORING_REGISTER_SEND_MSG_RING
+out of the allowed register opcodes as well.
+
+Available since 7.4.
+
 .TP
 .B IORING_REGISTER_IOWQ_AFF
 By default, async workers created by io_uring will inherit the CPU mask of its
@@ -637,7 +697,9 @@ struct io_uring_buf_reg {
     __u16 bgid;
     __u16 flags;
     __u32 min_left;
-    __u32 resv[5];
+    __u16 inc_align;
+    __u16 resv2;
+    __u32 resv[4];
 };
 .EE
 .in
@@ -671,6 +733,37 @@ byte. Only valid with
 .B IOU_PBUF_RING_INC
 set in
 .I flags .
+.I inc_align
+if set, must be a power of 2. Each use of an incrementally consumed buffer
+then consumes the length of the transfer rounded up to a multiple of
+.I inc_align ,
+or all that is left of the buffer if that is less. If the buffers
+themselves are aligned, each completion then starts at an aligned address,
+which is mostly useful for datagram sockets, where each completion holds
+one message. The
+.I res
+field of the CQE still holds the actual length of the transfer. The
+application must round it up the same way to find where the next
+completion for that buffer ID starts. The padding is not written to, and it
+counts as consumed when the remainder is checked against
+.I min_left .
+For a multishot receive set up with
+.BR io_uring_prep_recvmsg_multishot (3),
+the header is aligned this way, but the name, control data and payload that
+follow it are only aligned if
+.I msg_namelen
+and
+.I msg_controllen
+are multiples of
+.I inc_align
+as well. A transfer that is done in multiple steps is padded at each step, so
+a receive bundle is never extended with more data once a part of it has
+completed, and a buffer ring used for sends should not set this field. Only
+valid with
+.B IOU_PBUF_RING_INC
+set in
+.I flags .
+Available since 7.6.
 The rest of the fields are reserved and must be cleared to zero.
 
 .I nr_args
@@ -929,7 +1022,15 @@ which must be prepared with
 .BR io_uring_prep_msg_ring (3)
 before being submitted. Only supports
 .B IORING_MSG_DATA
-type of requests. Available since kernel 6.13.
+type of requests. This operation does not require a ring and is called with
+.I fd
+set to -1. If the calling task has registered restrictions on register
+opcodes, see
+.BR IORING_REGISTER_RESTRICTIONS ,
+.B IORING_REGISTER_SEND_MSG_RING
+must be among the allowed opcodes or the call fails with
+.BR EACCES .
+Available since kernel 6.13.
 
 .TP
 .B IORING_REGISTER_RESIZE_RINGS
