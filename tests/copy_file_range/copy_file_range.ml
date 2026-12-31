@@ -26,14 +26,16 @@ let () =
     ignore (Option.get (copy a 1 len));
     assert (copy 0 0 1 = None);
     match Uring.wait ring with
-    | Some { data = `Copy; result } -> (result :> int)
+    | Some { data = `Copy; result } -> Uring.Res.int_result result
     | None -> assert false
   in
-  let result = run 2 max_int in
+  (* Truncating either the length or the EOF offset to 32 bits would give zero. *)
+  let large = if Sys.word_size = 64 then 1 lsl 32 else max_int in
+  let result = run 2 large in
   if supported then (
-    assert (result = 2);
-    let eof = run 4 1 in
-    assert (eof = 0);
+    assert (result = Ok 2);
+    let eof = run large 1 in
+    assert (eof = Ok 0);
     assert (Unix.lseek src 0 Unix.SEEK_CUR = 4);
     assert (Unix.lseek dst 0 Unix.SEEK_CUR = 5);
     ignore (Unix.lseek dst 0 Unix.SEEK_SET);
@@ -41,5 +43,5 @@ let () =
     let n = Unix.read dst buf 0 5 in
     assert (n = 5);
     assert (Bytes.to_string buf = "1cd45")
-  ) else assert (result < 0);
+  ) else assert (result = Error Unix.EINVAL || result = Error Unix.EOPNOTSUPP);
   Uring.exit ring
