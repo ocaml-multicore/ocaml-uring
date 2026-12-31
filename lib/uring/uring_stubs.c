@@ -540,6 +540,23 @@ ocaml_uring_submit_write_byte(value* values, int argc) {
 }
 
 value /* noalloc */
+ocaml_uring_submit_copy_file_range_native(value v_uring, value v_id,
+                                          value v_src, value v_src_offset,
+                                          value v_dst, value v_dst_offset, value v_len) {
+  struct io_uring_sqe *sqe = io_uring_get_sqe(Ring_val(v_uring));
+  if (!sqe) return Val_false;
+  io_uring_prep_copy_file_range(sqe, Int_val(v_src), Int63_val(v_src_offset),
+                               Int_val(v_dst), Int63_val(v_dst_offset),
+                               clamp_rw_len(v_len), 0);
+  io_uring_sqe_set_data(sqe, (void *)Long_val(v_id));
+  return Val_true;
+}
+
+value ocaml_uring_submit_copy_file_range_byte(value *v, int argc) {
+  return ocaml_uring_submit_copy_file_range_native(v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
+}
+
+value /* noalloc */
 ocaml_uring_submit_splice(value v_uring, value v_id, value v_fd_in, value v_fd_out, value v_nbytes) {
   struct io_uring *ring = Ring_val(v_uring);
   struct io_uring_sqe *sqe = io_uring_get_sqe(ring);

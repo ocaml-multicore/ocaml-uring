@@ -381,6 +381,8 @@ module Uring = struct
   external submit_writev_fixed : t -> Unix.file_descr -> id -> Sketch.ptr -> offset -> Rw_flags.t -> bool = "ocaml_uring_submit_writev_fixed_byte" "ocaml_uring_submit_writev_fixed_native" [@@noalloc]
   external submit_close : t -> Unix.file_descr -> id -> bool = "ocaml_uring_submit_close" [@@noalloc]
   external submit_statx : t -> id -> Unix.file_descr option -> Statx.t -> Sketch.ptr -> int -> int -> bool = "ocaml_uring_submit_statx_byte" "ocaml_uring_submit_statx_native" [@@noalloc]
+  external submit_copy_file_range : t -> id -> Unix.file_descr -> offset -> Unix.file_descr -> offset -> int -> bool
+    = "ocaml_uring_submit_copy_file_range_byte" "ocaml_uring_submit_copy_file_range_native" [@@noalloc]
   external submit_splice : t -> id -> Unix.file_descr -> Unix.file_descr -> int -> bool = "ocaml_uring_submit_splice" [@@noalloc]
   external submit_bind : t -> id -> Unix.file_descr -> Sockaddr.t -> bool = "ocaml_uring_submit_bind" [@@noalloc]
   external submit_listen : t -> id -> Unix.file_descr -> int -> bool = "ocaml_uring_submit_listen" [@@noalloc]
@@ -751,6 +753,15 @@ let close t fd user_data =
 let statx t ?fd ~mask path statx flags user_data =
   let spath = Sketch.String.alloc t.sketch path in
   with_id_full t (fun id -> Uring.submit_statx t.uring id fd statx spath flags mask) user_data ~extra_data:statx
+
+let copy_file_range t ~src ~src_offset ~dst ~dst_offset ~len user_data =
+  let module I = Optint.Int63 in
+  if I.compare src_offset I.zero < 0 || I.compare dst_offset I.zero < 0 then
+    invalid_arg "copy_file_range: negative offset";
+  if len < 0 then invalid_arg "Length cannot be negative";
+  with_id t (fun id ->
+      Uring.submit_copy_file_range t.uring id src src_offset dst dst_offset len
+    ) user_data
 
 let splice t ~src ~dst ~len user_data =
   if len < 0 then invalid_arg "Length cannot be negative";
