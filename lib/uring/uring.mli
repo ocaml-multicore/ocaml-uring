@@ -656,6 +656,20 @@ val writev_fixed : 'a t -> file_offset:offset -> ?flags:Rw_flags.t -> Unix.file_
     @return [None] if the submission queue is full; otherwise [Some job]
     @raise Invalid_argument if any buffer is not part of the fixed buffer *)
 
+val copy_file_range :
+  'a t -> src:Unix.file_descr -> src_offset:offset ->
+  dst:Unix.file_descr -> dst_offset:offset -> len:int -> 'a -> 'a job option
+(** [copy_file_range t ~src ~src_offset ~dst ~dst_offset ~len d] copies up to
+    [len] bytes between regular files without changing either file position.
+    The filesystem may share extents or perform the copy on the server.
+
+    The completion reports the bytes copied (possibly fewer than requested),
+    zero at EOF, or a negative error code. Advance both offsets on a short
+    copy. Check {!Op.copy_file_range} with {!op_supported} for kernel support.
+
+    @return [None] if the submission queue is full, otherwise [Some job]
+    @raise Invalid_argument if either offset or [len] is negative *)
+
 val splice : 'a t -> src:Unix.file_descr -> dst:Unix.file_descr -> len:int -> 'a -> 'a job option
 (** [splice t ~src ~dst ~len d] will submit a request to copy [len] bytes from [src] to [dst].
 

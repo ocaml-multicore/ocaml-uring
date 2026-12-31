@@ -1,0 +1,3 @@
+(test
+ (name copy_file_range)
+ (libraries uring unix optint))
