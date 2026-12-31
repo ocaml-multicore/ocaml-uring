@@ -307,13 +307,15 @@ module Sketch = struct
   end
 
   module String = struct
-    (* Returns [false] if [s] contains a NUL byte *)
-    external set : ptr -> string -> bool = "ocaml_uring_set_string" [@@noalloc]
+    external set : ptr -> string -> unit = "ocaml_uring_set_string" [@@noalloc]
 
-    let alloc t s =
+    let check op s =
+      if String.contains s '\000' then
+        raise (Unix.Unix_error (Unix.ENOENT, op, s))
+
+    let alloc_unchecked t s =
       let ptr = alloc t (String.length s + 1) in
-      if not (set ptr s) then
-        Fmt.invalid_arg "Uring: string %S contains a NUL byte" s;
+      set ptr s;
       ptr
   end
 end
@@ -630,6 +632,7 @@ let timeout ?(absolute = false) t clock timeout_ns user_data =
   with_id t (fun id -> Uring.submit_timeout t.uring id timespec_ptr clock absolute) user_data
 
 let openat2 t ~access ~flags ~perm ~resolve ?fd path user_data =
+  check t;
   let open_flags = flags lor match access with
     | `R  -> Open_flags.rdonly
     | `W  -> Open_flags.wronly
@@ -645,9 +648,12 @@ module Linkat_flags = struct
 end
 
 let linkat t ?old_dir_fd ?new_dir_fd ~flags ~old_path ~new_path user_data =
+  check t;
+  Sketch.String.check "linkat" old_path;
+  Sketch.String.check "linkat" new_path;
   with_id t (fun id ->
-    let old_path_buf = Sketch.String.alloc t.sketch old_path in
-    let new_path_buf = Sketch.String.alloc t.sketch new_path in
+    let old_path_buf = Sketch.String.alloc_unchecked t.sketch old_path in
+    let new_path_buf = Sketch.String.alloc_unchecked t.sketch new_path in
     Uring.submit_linkat t.uring id old_dir_fd old_path_buf new_dir_fd new_path_buf flags
   ) user_data
 
@@ -661,28 +667,38 @@ module Rename_flags = struct
 end
 
 let renameat t ?old_dir_fd ?new_dir_fd ?(flags=Rename_flags.empty) ~old_path ~new_path user_data =
+  check t;
+  Sketch.String.check "renameat" old_path;
+  Sketch.String.check "renameat" new_path;
   with_id t (fun id ->
-    let old_path_buf = Sketch.String.alloc t.sketch old_path in
-    let new_path_buf = Sketch.String.alloc t.sketch new_path in
+    let old_path_buf = Sketch.String.alloc_unchecked t.sketch old_path in
+    let new_path_buf = Sketch.String.alloc_unchecked t.sketch new_path in
     Uring.submit_renameat t.uring id old_dir_fd old_path_buf new_dir_fd new_path_buf flags
   ) user_data
 
 let symlinkat t ~target ?dir_fd ~link_path user_data =
+  check t;
+  Sketch.String.check "symlinkat" target;
+  Sketch.String.check "symlinkat" link_path;
   with_id t (fun id ->
-    let target_buf = Sketch.String.alloc t.sketch target in
-    let link_path_buf = Sketch.String.alloc t.sketch link_path in
+    let target_buf = Sketch.String.alloc_unchecked t.sketch target in
+    let link_path_buf = Sketch.String.alloc_unchecked t.sketch link_path in
     Uring.submit_symlinkat t.uring id target_buf dir_fd link_path_buf
   ) user_data
 
 let unlink t ~dir ?fd path user_data =
+  check t;
+  Sketch.String.check "unlinkat" path;
   with_id t (fun id ->
-      let buf = Sketch.String.alloc t.sketch path in
+      let buf = Sketch.String.alloc_unchecked t.sketch path in
       Uring.submit_unlinkat t.uring id fd buf dir
     ) user_data
 
 let mkdirat t ~mode ?fd path user_data =
+  check t;
+  Sketch.String.check "mkdirat" path;
   with_id t (fun id ->
-      let buf = Sketch.String.alloc t.sketch path in
+      let buf = Sketch.String.alloc_unchecked t.sketch path in
       Uring.submit_mkdirat t.uring id fd buf mode
     ) user_data
 
@@ -749,14 +765,19 @@ let close t fd user_data =
   with_id t (fun id -> Uring.submit_close t.uring fd id) user_data
 
 let statx t ?fd ~mask path statx flags user_data =
-  let spath = Sketch.String.alloc t.sketch path in
-  with_id_full t (fun id -> Uring.submit_statx t.uring id fd statx spath flags mask) user_data ~extra_data:statx
+  check t;
+  Sketch.String.check "statx" path;
+  with_id_full t (fun id ->
+      let spath = Sketch.String.alloc_unchecked t.sketch path in
+      Uring.submit_statx t.uring id fd statx spath flags mask
+    ) user_data ~extra_data:statx
 
 let splice t ~src ~dst ~len user_data =
   if len < 0 then invalid_arg "Length cannot be negative";
   with_id t (fun id -> Uring.submit_splice t.uring id src dst len) user_data
 
 let bind t fd addr user_data =
+  check t;
   let addr = Sockaddr.of_unix addr in
   with_id_full t (fun id -> Uring.submit_bind t.uring id fd addr) user_data ~extra_data:addr
 
@@ -764,6 +785,7 @@ let listen t fd backlog user_data =
   with_id t (fun id -> Uring.submit_listen t.uring id fd backlog) user_data
 
 let connect t fd addr user_data =
+  check t;
   let addr = Sockaddr.of_unix addr in
   with_id_full t (fun id -> Uring.submit_connect t.uring id fd addr) user_data ~extra_data:addr
 
@@ -777,6 +799,7 @@ let socket ?(flags=Sock_flags.cloexec) t domain socket_type protocol user_data =
   with_id t (fun id -> Uring.submit_socket t.uring id domain socket_type protocol flags) user_data
 
 let send_msg ?(fds=[]) ?dst t fd buffers user_data =
+  check t;
   let n_fds = List.length fds in
   let msghdr = Msghdr.create_with_addr ~n_fds ~fds ?addr:dst buffers in
   (* NOTE: `msghdr` references `buffers`, so it's enough for `extra_data` *)
