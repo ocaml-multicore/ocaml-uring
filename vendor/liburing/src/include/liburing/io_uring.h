@@ -312,6 +312,7 @@ enum io_uring_op {
 	IORING_OP_PIPE,
 	IORING_OP_NOP128,
 	IORING_OP_URING_CMD128,
+	IORING_OP_COPY_FILE_RANGE,
 
 	/* this goes last, obviously */
 	IORING_OP_LAST,
@@ -330,6 +331,41 @@ enum io_uring_op {
  * sqe->fsync_flags
  */
 #define IORING_FSYNC_DATASYNC	(1U << 0)
+
+/*
+ * sqe->waitid_flags
+ *
+ * IORING_WAITID_MULTISHOT	Stay armed and post a CQE for every child that
+ *				changes state, with IORING_CQE_F_MORE set while
+ *				armed. cqe->res is the size of the child state
+ *				passed back, which goes either in the CQE with
+ *				IORING_WAITID_CQE32, or as a siginfo_t in a
+ *				provided buffer with IOSQE_BUFFER_SELECT.
+ *				sqe->addr2 must not be set. Terminates on
+ *				error, including -ECHILD when there are no
+ *				children left and -ENOBUFS when out of buffers.
+ *				WNOWAIT is not supported.
+ * IORING_WAITID_CQE32		Pass back the child state in cqe->big_cqe as a
+ *				struct io_uring_waitid_info. Needs a ring with
+ *				IORING_SETUP_CQE32 or IORING_SETUP_CQE_MIXED,
+ *				and sqe->addr2 must not be set. For single
+ *				shot, ->pid is 0 if WNOHANG found no child.
+ * IORING_WAITID_RUSAGE		Pass back the rusage of the child as well. For
+ *				single shot, sqe->addr points to a struct
+ *				rusage. For multishot, it follows the siginfo_t
+ *				in the provided buffer. Can't be used with
+ *				IORING_WAITID_CQE32.
+ */
+#define IORING_WAITID_MULTISHOT		(1U << 0)
+#define IORING_WAITID_CQE32		(1U << 1)
+#define IORING_WAITID_RUSAGE		(1U << 2)
+
+struct io_uring_waitid_info {
+	__u32	pid;
+	__u32	uid;
+	__s32	status;
+	__s32	code;
+};
 
 /*
  * sqe->timeout_flags
@@ -631,6 +667,7 @@ struct io_uring_params {
 #define IORING_FEAT_MIN_TIMEOUT		(1U << 15)
 #define IORING_FEAT_RW_ATTR		(1U << 16)
 #define IORING_FEAT_NO_IOWAIT		(1U << 17)
+#define IORING_FEAT_REGBUF_TYPES	(1U << 18)
 
 /*
  * io_uring_register(2) opcodes and arguments
@@ -783,6 +820,35 @@ struct io_uring_rsrc_update2 {
 	__u32 resv2;
 };
 
+/* struct io_uring_rsrc_update2::flags */
+enum io_uring_rsrc_reg_flags {
+	/*
+	 * Use the extended descriptor format for buffer updates,
+	 * see struct io_uring_regbuf_desc
+	 */
+	IORING_RSRC_UPDATE_EXTENDED		= 1U << 1,
+};
+
+/* Buffer registration type, passed in struct io_uring_regbuf_desc::type */
+enum io_uring_regbuf_type {
+	IO_REGBUF_TYPE_EMPTY,
+	IO_REGBUF_TYPE_UADDR,
+	IO_REGBUF_TYPE_DMABUF,
+
+	__IO_REGBUF_TYPE_MAX,
+};
+
+struct io_uring_regbuf_desc {
+	__u32 type; /* enum io_uring_regbuf_type */
+	__u32 flags;
+	__u64 size;
+	__u64 uaddr;
+
+	__s32 dmabuf_fd;
+	__s32 target_fd;
+	__u64 __resv[6];
+};
+
 /* Skip updating fd indexes set to this value in the fd table */
 #define IORING_REGISTER_FILES_SKIP	(-2)
 
@@ -892,7 +958,16 @@ struct io_uring_buf_reg {
 	__u16	bgid;
 	__u16	flags;
 	__u32	min_left;
-	__u32	resv[5];
+	/*
+	 * For IOU_PBUF_RING_INC only: if non-zero, must be a power of 2. Each
+	 * use of a buffer then consumes its length rounded up to a multiple
+	 * of this, so that the next use starts aligned. cqe->res is still the
+	 * actual length, the application must round it up the same way to
+	 * find where the next use of the buffer starts.
+	 */
+	__u16	inc_align;
+	__u16	resv2;
+	__u32	resv[4];
 };
 
 /* argument for IORING_REGISTER_PBUF_STATUS */

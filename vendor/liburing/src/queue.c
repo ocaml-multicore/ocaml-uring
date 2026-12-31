@@ -250,6 +250,15 @@ static unsigned __io_uring_flush_sq(struct io_uring *ring)
 	unsigned tail = sq->sqe_tail;
 
 	/*
+	 * Every SQE that the kernel gets to see is published from here, no
+	 * matter which submit helper the application used. Check the user
+	 * pointers of the new SQEs before the tail is advanced, so that the
+	 * helpers that submit implicitly, like io_uring_submit_and_wait_timeout()
+	 * and io_uring_submit_and_wait_reg(), are covered as well.
+	 */
+	liburing_sanitize_ring(ring);
+
+	/*
 	 * With IORING_SETUP_SQ_REWIND, the kernel ignores the SQ head / tail
 	 * and submits entries from the beginning of the queue. Continue using
 	 * the indices as before but reset the tail on submission. With the
@@ -385,7 +394,21 @@ int io_uring_submit_and_wait_reg(struct io_uring *ring,
 				 struct io_uring_cqe **cqe_ptr,
 				 unsigned wait_nr, int reg_index)
 {
-	unsigned long offset = reg_index * sizeof(struct io_uring_reg_wait);
+	unsigned long offset;
+
+	if (!(ring->features & IORING_FEAT_EXT_ARG))
+		return -EINVAL;
+
+	/*
+	 * A negative index sign extends to a huge byte offset into the
+	 * registered wait region. The kernel would reject it, but bail out
+	 * here so clearly invalid input doesn't depend on kernel range
+	 * checking, and no submission state is touched.
+	 */
+	if (reg_index < 0)
+		return -EINVAL;
+
+	offset = (unsigned long) reg_index * sizeof(struct io_uring_reg_wait);
 
 	struct get_data data = {
 		.submit		= __io_uring_flush_sq(ring),
@@ -396,9 +419,6 @@ int io_uring_submit_and_wait_reg(struct io_uring *ring,
 		.has_ts		= true,
 		.arg		= (void *) (uintptr_t) offset,
 	};
-
-	if (!(ring->features & IORING_FEAT_EXT_ARG))
-		return -EINVAL;
 
 	return _io_uring_get_cqe(ring, cqe_ptr, &data);
 }
@@ -483,8 +503,6 @@ static int __io_uring_submit(struct io_uring *ring, unsigned submitted,
 	bool cq_needs_enter = getevents || wait_nr || cq_ring_needs_enter(ring);
 	unsigned flags = ring_enter_flags(ring);
 	int ret;
-
-	liburing_sanitize_ring(ring);
 
 	if (sq_ring_needs_enter(ring, submitted, &flags) || cq_needs_enter) {
 		if (cq_needs_enter)

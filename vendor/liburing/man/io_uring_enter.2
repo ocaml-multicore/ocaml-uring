@@ -1428,9 +1428,46 @@ must contain the 'pid' (or id) being waited for.
 .I file_index
 is the 'options' being set (the child state changes to wait for).
 .I addr2
-is a pointer to siginfo_t, if any, being filled in. See also
+is a pointer to siginfo_t, if any, being filled in.
+.I waitid_flags
+accepts modifier flags (available since 7.5):
+.B IORING_WAITID_MULTISHOT
+keeps the request armed and posts a CQE for each child state change, with
+.B IORING_CQE_F_MORE
+set while armed; it requires
+.I addr2
+to be 0, forbids
+.BR WNOWAIT ,
+and requires either
+.B IORING_WAITID_CQE32
+or
+.B IOSQE_BUFFER_SELECT
+(which writes
+.I siginfo_t
+into a provided buffer).
+.B IORING_WAITID_CQE32
+writes child state into
+.I cqe->big_cqe
+as a
+.I struct io_uring_waitid_info
+on rings with
+.B IORING_SETUP_CQE32
+or
+.BR IORING_SETUP_CQE_MIXED .
+.B IORING_WAITID_RUSAGE
+also returns
+.I struct rusage
+at
+.I addr
+(single-shot) or after
+.I siginfo_t
+in the provided buffer (multishot), and cannot be used with
+.BR IORING_WAITID_CQE32 .
+See also
 .BR waitid (2)
-for the general description of the related system call. Available since 6.5.
+and
+.BR io_uring_prep_waitid (3).
+Available since 6.5.
 
 .TP
 .B IORING_OP_SETXATTR
@@ -1538,20 +1575,19 @@ system call.
 .I addr
 must hold a pointer to the futex,
 .I addr2
-must hold the value to which the futex has to be changed so this caller to
-.BR futex_wait (2)
-can be woken by a call to
-.BR futex_wake (2),
+must hold the value of the futex word read by the application when
+submitting the operation.  The kernel will only put the task to sleep
+and wait on the futex if, at the time of queueing, the futex word still
+matches this value.
 .I addr3
-must hold the bitmask of this
+must hold a bitmask of this
 .BR futex_wait (2)
-caller.
-For a caller of
-.BR futex_wake (2)
-to wake a waiter additionally the bitmask of the waiter and waker must have
-at least one set bit in common.
+caller, which will be used as a key by the kernel when
+deciding which callers to wake up.
 .I fd
-must contain additional flags passed in.
+may contain additional flags following the
+.B futex2
+interface flags.
 
 Available since 6.7.
 
@@ -1561,17 +1597,19 @@ Issues the equivalent of the
 .BR futex_wake (2)
 system call.
 .I addr
-must hold a pointer to the futex,
+must hold a pointer to the futex to be awaken,
 .I addr2
-must hold the maximum number of waiters waiting on this futex to wake,
+must hold the maximum number of waiters to be awaken by this call,
 .I addr3
-must hold the bitmask of this
-.BR futex_wake (2)
-call.
-To wake a waiter additionally the bitmask of the waiter and waker must have
-at least one set bit in common.
+must hold a bitmask identifying which callers to wake.
+A waker will be waken if at least one bit of the bitmask matches,
+subject to the limit of waiters set by
+.IR addr2 .
 .I fd
-must contain additional flags passed in.
+may contain additional flags following
+the
+.B futex2
+interface flags.
 
 Available since 6.7.
 
@@ -1728,6 +1766,39 @@ See
 for general usage details.
 
 Available since 6.19.
+
+.TP
+.B IORING_OP_COPY_FILE_RANGE
+Issue the equivalent of a
+.BR copy_file_range (2)
+system call.
+.I splice_fd_in
+is the file descriptor to copy from,
+.I splice_off_in
+is the offset to copy from,
+.I fd
+is the file descriptor to copy to, and
+.I off
+is the offset to copy to. Both offsets must be explicit and non-negative;
+the file positions of the descriptors are neither read nor modified.
+.I len
+contains the number of bytes to copy (clamped internally to
+.B MAX_RW_COUNT
+per request).
+.I splice_flags
+may be 0 or
+.B SPLICE_F_FD_IN_FIXED
+to indicate that
+.I splice_fd_in
+is an index into the registered file table. Use
+.B IOSQE_FIXED_FILE
+in the SQE flags for a registered
+.IR fd .
+See also
+.BR copy_file_range (2)
+and
+.BR io_uring_prep_copy_file_range (3).
+Available since 7.5.
 
 .PP
 The

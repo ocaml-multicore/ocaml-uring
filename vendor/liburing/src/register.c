@@ -33,6 +33,7 @@ int io_uring_register_buffers_update_tag(struct io_uring *ring, unsigned off,
 					 unsigned nr)
 {
 	liburing_sanitize_iovecs(iovecs, nr);
+	liburing_sanitize_region(tags, nr * sizeof(*tags));
 
 	struct io_uring_rsrc_update2 up = {
 		.offset	= off,
@@ -50,6 +51,7 @@ int io_uring_register_buffers_tags(struct io_uring *ring,
 				   unsigned nr)
 {
 	liburing_sanitize_iovecs(iovecs, nr);
+	liburing_sanitize_region(tags, nr * sizeof(*tags));
 
 	struct io_uring_rsrc_register reg = {
 		.nr = nr,
@@ -87,8 +89,8 @@ int io_uring_register_files_update_tag(struct io_uring *ring, unsigned off,
 					const int *files, const __u64 *tags,
 					unsigned nr_files)
 {
-	liburing_sanitize_address(files);
-	liburing_sanitize_address(tags);
+	liburing_sanitize_region(files, nr_files * sizeof(*files));
+	liburing_sanitize_region(tags, nr_files * sizeof(*tags));
 
 	struct io_uring_rsrc_update2 up = {
 		.offset	= off,
@@ -110,7 +112,7 @@ int io_uring_register_files_update_tag(struct io_uring *ring, unsigned off,
 int io_uring_register_files_update(struct io_uring *ring, unsigned off,
 				   const int *files, unsigned nr_files)
 {
-	liburing_sanitize_address(files);
+	liburing_sanitize_region(files, nr_files * sizeof(*files));
 
 	struct io_uring_rsrc_update up = {
 		.offset	= off,
@@ -130,7 +132,13 @@ static int increase_rlimit_nofile(unsigned nr)
 		return ret;
 
 	if (rlim.rlim_cur < nr) {
+		/*
+		 * Clamp to the hard limit so setrlimit(2) doesn't fail
+		 * with EINVAL and leave the registration failing with -EMFILE.
+		 */
 		rlim.rlim_cur += nr;
+		if (rlim.rlim_cur > rlim.rlim_max)
+			rlim.rlim_cur = rlim.rlim_max;
 		__sys_setrlimit(RLIMIT_NOFILE, &rlim);
 	}
 
@@ -163,8 +171,8 @@ int io_uring_register_files_sparse(struct io_uring *ring, unsigned nr)
 int io_uring_register_files_tags(struct io_uring *ring, const int *files,
 				 const __u64 *tags, unsigned nr)
 {
-	liburing_sanitize_address(files);
-	liburing_sanitize_address(tags);
+	liburing_sanitize_region(files, nr * sizeof(*files));
+	liburing_sanitize_region(tags, nr * sizeof(*tags));
 
 	struct io_uring_rsrc_register reg = {
 		.nr = nr,
@@ -193,7 +201,7 @@ int io_uring_register_files(struct io_uring *ring, const int *files,
 {
 	int ret, did_increase = 0;
 
-	liburing_sanitize_address(files);
+	liburing_sanitize_region(files, nr_files * sizeof(*files));
 
 	do {
 		ret = do_register(ring, IORING_REGISTER_FILES, files, nr_files);
@@ -233,6 +241,8 @@ int io_uring_register_eventfd_async(struct io_uring *ring, int event_fd)
 int io_uring_register_probe(struct io_uring *ring, struct io_uring_probe *p,
 			    unsigned int nr_ops)
 {
+	liburing_sanitize_region(p, sizeof(*p) + nr_ops * sizeof(p->ops[0]));
+
 	return do_register(ring, IORING_REGISTER_PROBE, p, nr_ops);
 }
 
@@ -250,6 +260,8 @@ int io_uring_register_restrictions(struct io_uring *ring,
 				   struct io_uring_restriction *res,
 				   unsigned int nr_res)
 {
+	liburing_sanitize_region(res, nr_res * sizeof(*res));
+
 	return do_register(ring, IORING_REGISTER_RESTRICTIONS, res, nr_res);
 }
 
@@ -264,6 +276,8 @@ int io_uring_register_iowq_aff(struct io_uring *ring, size_t cpusz,
 	if (cpusz >= (1U << 31))
 		return -EINVAL;
 
+	liburing_sanitize_region(mask, (unsigned int) cpusz);
+
 	return do_register(ring, IORING_REGISTER_IOWQ_AFF, mask, (int) cpusz);
 }
 
@@ -274,6 +288,8 @@ int io_uring_unregister_iowq_aff(struct io_uring *ring)
 
 int io_uring_register_iowq_max_workers(struct io_uring *ring, unsigned int *val)
 {
+	liburing_sanitize_region(val, 2 * sizeof(*val));
+
 	return do_register(ring, IORING_REGISTER_IOWQ_MAX_WORKERS, val, 2);
 }
 
@@ -336,20 +352,29 @@ int io_uring_register_buf_ring(struct io_uring *ring,
 			       struct io_uring_buf_reg *reg,
 			       unsigned int flags)
 {
+	if (flags > UINT16_MAX)
+		return -EINVAL;
+
+	liburing_sanitize_region(reg, sizeof(*reg));
+
 	reg->flags |= flags;
 	return do_register(ring, IORING_REGISTER_PBUF_RING, reg, 1);
 }
 
 int io_uring_unregister_buf_ring(struct io_uring *ring, int bgid)
 {
-	struct io_uring_buf_reg reg = { .bgid = bgid };
+	struct io_uring_buf_reg reg;
 
+	if (bgid < 0 || bgid > UINT16_MAX)
+		return -EINVAL;
+
+	reg = (struct io_uring_buf_reg) { .bgid = bgid };
 	return do_register(ring, IORING_UNREGISTER_PBUF_RING, &reg, 1);
 }
 
 int io_uring_buf_ring_head(struct io_uring *ring, int buf_group, uint16_t *head)
 {
-	liburing_sanitize_address(head);
+	liburing_sanitize_region(head, sizeof(*head));
 
 	struct io_uring_buf_status buf_status = {
 		.buf_group	= buf_group,
@@ -366,11 +391,15 @@ int io_uring_buf_ring_head(struct io_uring *ring, int buf_group, uint16_t *head)
 int io_uring_register_sync_cancel(struct io_uring *ring,
 				  struct io_uring_sync_cancel_reg *reg)
 {
+	liburing_sanitize_region(reg, sizeof(*reg));
+
 	return do_register(ring, IORING_REGISTER_SYNC_CANCEL, reg, 1);
 }
 
 int io_uring_register_sync_msg(struct io_uring_sqe *sqe)
 {
+	liburing_sanitize_address(sqe);
+
 	return __sys_io_uring_register(-1, IORING_REGISTER_SEND_MSG_RING, sqe, 1);
 }
 
@@ -387,17 +416,23 @@ int io_uring_register_file_alloc_range(struct io_uring *ring,
 
 int io_uring_register_napi(struct io_uring *ring, struct io_uring_napi *napi)
 {
+	liburing_sanitize_region(napi, sizeof(*napi));
+
 	return do_register(ring, IORING_REGISTER_NAPI, napi, 1);
 }
 
 int io_uring_unregister_napi(struct io_uring *ring, struct io_uring_napi *napi)
 {
+	liburing_sanitize_region(napi, sizeof(*napi));
+
 	return do_register(ring, IORING_UNREGISTER_NAPI, napi, 1);
 }
 
 int io_uring_register_clock(struct io_uring *ring,
 			    struct io_uring_clock_register *arg)
 {
+	liburing_sanitize_region(arg, sizeof(*arg));
+
 	return do_register(ring, IORING_REGISTER_CLOCK, arg, 0);
 }
 
@@ -446,11 +481,15 @@ int __io_uring_clone_buffers(struct io_uring *dst, struct io_uring *src,
 int io_uring_register_ifq(struct io_uring *ring,
 			  struct io_uring_zcrx_ifq_reg *reg)
 {
+	liburing_sanitize_region(reg, sizeof(*reg));
+
 	return do_register(ring, IORING_REGISTER_ZCRX_IFQ, reg, 1);
 }
 
 int io_uring_register_zcrx_ctrl(struct io_uring *ring, struct zcrx_ctrl *ctrl)
 {
+	liburing_sanitize_region(ctrl, sizeof(*ctrl));
+
 	return do_register(ring, IORING_REGISTER_ZCRX_CTRL, ctrl, 0);
 }
 
@@ -463,6 +502,9 @@ int io_uring_resize_rings(struct io_uring *ring, struct io_uring_params *p)
 
 	if (ring->flags & IORING_SETUP_NO_MMAP)
 		return -EINVAL;
+	/* the new rings are mapped through ring_fd, which may be closed */
+	if (ring->ring_fd == -1)
+		return -EBADF;
 
 	memset(&p->sq_off, 0, sizeof(p->sq_off));
 	memset(&p->cq_off, 0, sizeof(p->cq_off));
@@ -503,16 +545,28 @@ out:
 	return ret;
 }
 
-int io_uring_register_wait_reg(struct io_uring __maybe_unused *ring,
-			       struct io_uring_reg_wait __maybe_unused *reg,
-			       int __maybe_unused nr)
+int io_uring_register_wait_reg(struct io_uring *ring,
+			       struct io_uring_reg_wait *reg, int nr)
 {
-	return -EINVAL;
+	struct io_uring_region_desc rd = { };
+	struct io_uring_mem_region_reg mr = { };
+
+	if (nr <= 0)
+		return -EINVAL;
+
+	rd.user_addr = (uint64_t) (uintptr_t) reg;
+	rd.size = (uint64_t) nr * sizeof(struct io_uring_reg_wait);
+	rd.flags = IORING_MEM_REGION_TYPE_USER;
+	mr.region_uptr = (uint64_t) (uintptr_t) &rd;
+	mr.flags = IORING_MEM_REGION_REG_WAIT_ARG;
+	return io_uring_register_region(ring, &mr);
 }
 
 int io_uring_register_region(struct io_uring *ring,
 			     struct io_uring_mem_region_reg *reg)
 {
+	liburing_sanitize_region(reg, sizeof(*reg));
+
 	return do_register(ring, IORING_REGISTER_MEM_REGION, reg, 1);
 }
 
@@ -530,15 +584,21 @@ int io_uring_set_iowait(struct io_uring *ring, bool enable_iowait)
 int io_uring_register_bpf_filter(struct io_uring *ring,
 				 struct io_uring_bpf *bpf)
 {
+	liburing_sanitize_region(bpf, sizeof(*bpf));
+
 	return do_register(ring, IORING_REGISTER_BPF_FILTER, bpf, 1);
 }
 
 int io_uring_register_bpf_filter_task(struct io_uring_bpf *bpf)
 {
+	liburing_sanitize_address(bpf);
+
 	return __sys_io_uring_register(-1, IORING_REGISTER_BPF_FILTER, bpf, 1);
 }
 
 int io_uring_register_query(struct io_uring_query_hdr *query)
 {
+	liburing_sanitize_address(query);
+
 	return __sys_io_uring_register(-1, IORING_REGISTER_QUERY, query, 0);
 }

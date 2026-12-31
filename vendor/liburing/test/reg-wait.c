@@ -23,8 +23,6 @@ static const struct io_uring_reg_wait brief_wait = {
 	.ts.tv_nsec = 1000,
 };
 
-static bool has_kernel_regions;
-
 static int test_wait_reg_offset(struct io_uring *ring,
 				 unsigned wait_nr, unsigned long offset)
 {
@@ -69,6 +67,89 @@ err:
 
 static int page_size;
 static struct io_uring_reg_wait *reg;
+
+static int test_unsupported_does_not_flush(void)
+{
+	struct io_uring_cqe *cqe;
+	struct io_uring_sqe *sqe;
+	struct io_uring ring;
+	unsigned head, ktail;
+	int ret;
+
+	ret = io_uring_queue_init(8, &ring, 0);
+	if (ret) {
+		fprintf(stderr, "ring setup failed: %d\n", ret);
+		return ret;
+	}
+
+	sqe = io_uring_get_sqe(&ring);
+	if (!sqe) {
+		fprintf(stderr, "get sqe failed\n");
+		ret = T_EXIT_FAIL;
+		goto out;
+	}
+	io_uring_prep_nop(sqe);
+	head = ring.sq.sqe_head;
+	ktail = *ring.sq.ktail;
+	ring.features &= ~IORING_FEAT_EXT_ARG;
+
+	ret = io_uring_submit_and_wait_reg(&ring, &cqe, 1, 0);
+	if (ret != -EINVAL) {
+		fprintf(stderr, "unsupported wait returned %d\n", ret);
+		ret = T_EXIT_FAIL;
+		goto out;
+	}
+	if (ring.sq.sqe_head != head || *ring.sq.ktail != ktail) {
+		fprintf(stderr, "unsupported wait flushed pending SQEs\n");
+		ret = T_EXIT_FAIL;
+		goto out;
+	}
+	ret = T_EXIT_PASS;
+out:
+	io_uring_queue_exit(&ring);
+	return ret;
+}
+
+static int test_invalid_reg_index(void)
+{
+	struct io_uring_cqe *cqe;
+	struct io_uring_sqe *sqe;
+	struct io_uring ring;
+	unsigned head, ktail;
+	int ret;
+
+	ret = io_uring_queue_init(8, &ring, 0);
+	if (ret) {
+		fprintf(stderr, "ring setup failed: %d\n", ret);
+		return ret;
+	}
+
+	sqe = io_uring_get_sqe(&ring);
+	if (!sqe) {
+		fprintf(stderr, "get sqe failed\n");
+		ret = T_EXIT_FAIL;
+		goto out;
+	}
+	io_uring_prep_nop(sqe);
+	head = ring.sq.sqe_head;
+	ktail = *ring.sq.ktail;
+
+	ret = io_uring_submit_and_wait_reg(&ring, &cqe, 1, -1);
+	if (ret != -EINVAL) {
+		fprintf(stderr, "negative index returned %d\n", ret);
+		ret = T_EXIT_FAIL;
+		goto out;
+	}
+	if (ring.sq.sqe_head != head || *ring.sq.ktail != ktail) {
+		fprintf(stderr, "negative index flushed pending SQEs\n");
+		ret = T_EXIT_FAIL;
+		goto out;
+	}
+	ret = T_EXIT_PASS;
+out:
+	io_uring_queue_exit(&ring);
+	return ret;
+}
 
 static int test_invalid_sig(struct io_uring *ring)
 {
@@ -382,16 +463,14 @@ static int test_regions(void)
 	rd.flags = 0;
 	rd.user_addr = 0;
 	ret = test_try_register_region(&mr, true);
-	if (ret == -EINVAL) {
-		has_kernel_regions = false;
+	if (ret == -EINVAL)
 		goto out;
-	}
+
 	if (ret) {
 		fprintf(stderr, "test_try_register_region() failed kernel alloc %i\n", ret);
 		return T_EXIT_FAIL;
 	}
 
-	has_kernel_regions = true;
 	rd.flags = 0;
 	rd.user_addr = uring_ptr_to_u64(buffer);
 	ret = test_try_register_region(&mr, true);
@@ -552,6 +631,18 @@ int main(int argc, char *argv[])
 	page_size = sysconf(_SC_PAGESIZE);
 	if (page_size < 0) {
 		perror("sysconf(_SC_PAGESIZE)");
+		return 1;
+	}
+
+	ret = test_unsupported_does_not_flush();
+	if (ret) {
+		fprintf(stderr, "test_unsupported_does_not_flush failed\n");
+		return 1;
+	}
+
+	ret = test_invalid_reg_index();
+	if (ret) {
+		fprintf(stderr, "test_invalid_reg_index failed\n");
 		return 1;
 	}
 

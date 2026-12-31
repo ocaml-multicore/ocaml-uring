@@ -65,6 +65,7 @@ test_srcs := \
 	a0908ae19763.c \
 	a4c0b3decb33.c \
 	accept.c \
+	accept-cancel-wake.c \
 	accept-link.c \
 	accept-mshot-stress.c \
 	accept-non-empty.c \
@@ -74,6 +75,9 @@ test_srcs := \
 	b19062a56726.c \
 	b5837bd5311d.c \
 	bind-listen.c \
+	bounds-safety.c \
+	bounds-safety-annotated.c \
+	bpf-ops-link.c \
 	buf-ring.c \
 	buf-ring-nommap.c \
 	buf-ring-mshot.c \
@@ -87,9 +91,12 @@ test_srcs := \
 	close-opath.c \
 	conn-unreach.c \
 	connect.c \
+	connect-backlog.c \
 	connect-rep.c \
+	copy-file-range.c \
 	coredump.c \
 	cmd-discard.c \
+	cmd-zone-reset-all.c \
 	cq-full.c \
 	cq-overflow.c \
 	cq-peek-batch.c \
@@ -211,25 +218,31 @@ test_srcs := \
 	poll-v-poll.c \
 	pollfree.c \
 	probe.c \
+	queue-mmap.c \
 	read-before-exit.c \
 	read-inc-buf-more.c \
 	read-inc-file.c \
 	read-mshot.c \
 	read-mshot-empty.c \
+	read-mshot-fuse.c \
 	read-mshot-stdin.c \
 	read-write.c \
 	recv-bundle-buf-len.c \
 	recv-bundle-short-ooo.c \
+	recv-inc-align.c \
 	recv-inc-ooo.c \
 	recv-msgall.c \
+	recv-msgall-seqpacket.c \
 	recv-msgall-stream.c \
 	recv-mshot-drain.c \
 	recv-mshot-fair.c \
+	recv-mshot-limit.c \
 	recv-multishot.c \
 	recvmsg-inc-tail.c \
 	reg-fd-only.c \
 	reg-hint.c \
 	reg-reg-ring.c \
+	reg-wait-reg.c \
 	reg-wait.c \
 	regbuf-clone.c \
 	regbuf-merge.c \
@@ -240,11 +253,13 @@ test_srcs := \
 	ringbuf-loop.c \
 	ringbuf-read.c \
 	ringbuf-status.c \
+	ring-dontfork-mem.c \
 	ring-leak2.c \
 	ring-leak.c \
 	ring-query.c \
 	rsrc_tags.c \
 	rw_merge_test.c \
+	sanitize-null.c \
 	self.c \
 	recvsend_bundle.c \
 	recvsend_bundle-inc.c \
@@ -273,12 +288,14 @@ test_srcs := \
 	sq-poll-dup.c \
 	sqpoll-exit-hang.c \
 	sq-poll-kthread.c \
+	sqpoll-sanitize.c \
 	sq-poll-share.c \
 	sqpoll-sleep.c \
 	sq-space_left.c \
 	sqe-mixed-boundary.c \
 	sqe-mixed-nop.c \
 	sqe-mixed-bad-wrap.c \
+	sqe-mixed-sanitize.c \
 	sqe-mixed-uring_cmd.c \
 	sqwait.c \
 	stdout.c \
@@ -288,6 +305,7 @@ test_srcs := \
 	symlink.c \
 	sync-cancel.c \
 	task-restrict.c \
+	task-restrict-exec.c \
 	teardowns.c \
 	thread-exit.c \
 	timens-abs-timer.c \
@@ -303,6 +321,7 @@ test_srcs := \
 	vec-regbuf.c \
 	version.c \
 	waitid.c \
+	waitid-mshot.c \
 	wait-timeout.c \
 	wakeup-hang.c \
 	wq-aff.c \
@@ -314,6 +333,7 @@ test_srcs := \
 asan_test_srcs := \
 	xfail_prep_link_timeout_out_of_scope.c \
 	xfail_register_buffers_out_of_scope.c \
+	xfail_submit_wait_out_of_scope.c \
 	# EOL
 
 all_targets :=
@@ -335,7 +355,7 @@ ifdef CONFIG_HAVE_CXX
 endif
 all_targets += sq-full-cpp.t
 
-bpf_test_srcs := bpf_nops.c bpf_cp.c
+bpf_test_srcs := bpf_nops.c bpf_cp.c bpf_loop_timeout.c
 bpf_progs := $(patsubst bpf_%.c, %.bpf.c, $(bpf_test_srcs))
 bpf_test_targets :=
 
@@ -368,6 +388,17 @@ LIBURING := $(shell if [ -e ../src/liburing.a ]; then echo ../src/liburing.a; fi
 
 %.t: %.c $(helpers) helpers.h $(LIBURING)
 	$(QUIET_CC)$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(helpers) $(LDFLAGS)
+
+#
+# The bounds-safety tests are built with -fbounds-safety, if the compiler has
+# it. Otherwise they are built as usual, and skip themselves when run. Only
+# the test itself gets the flag, not helpers.o.
+#
+ifdef CONFIG_HAVE_BOUNDS_SAFETY
+bounds_safety_tests := bounds-safety.t bounds-safety-annotated.t
+$(bounds_safety_tests): %.t: %.c $(helpers) helpers.h $(LIBURING)
+	$(QUIET_CC)$(CC) $(CPPFLAGS) $(CFLAGS) -fbounds-safety -o $@ $< $(helpers) $(LDFLAGS)
+endif
 
 bpf_%.tt: bpf_%.c $(helpers) helpers.h $(LIBURING) $(BPF_OUTPUT)/%.bpf.o $(BPF_OUTPUT)/%.skel.h
 	$(QUIET_CC)$(CC) $(CPPFLAGS) $(CFLAGS) -I$(BPF_OUTPUT) -o $@ $< $(helpers) $(LDFLAGS) -lbpf
