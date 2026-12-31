@@ -8,7 +8,7 @@
   (names uring_stubs)
   (include_dirs include)
   (flags (:standard -Wall))
-  (extra_deps include/liburing/compat.h primitives.h)))
+  (extra_deps include/liburing/compat.h primitives.h statx_config.h)))
 
 ; "opam install lintcstubs-arity" to update primitives.h
 (rule
@@ -25,7 +25,7 @@
   (diff primitives.h primitives.h.new)))
 
 (rule
- (targets config.ml)
+ (targets config.ml statx_config.h)
  (deps
   include/liburing.h
   include/liburing/io_uring.h

@@ -17,6 +17,7 @@
  */
 
 #include "primitives.h"
+#include "statx_config.h"
 
 #include <endian.h>	/* liburing.h needs this for __BYTE_ORDER */
 #include <liburing.h>
@@ -713,6 +714,23 @@ value
 ocaml_uring_statx_dio_offset_align_bytes(value v_statx) {
   return caml_copy_int64(ocaml_uring_statx_dio_offset_align_native(v_statx));
 }
+
+#define STATX_OPT_GETTER(field) \
+int64_t ocaml_uring_statx_##field##_native(value v_statx) { \
+  struct statx *s = Statx_val(v_statx); \
+  (void)s; \
+  return STX_OPT_stx_##field(s); \
+} \
+value ocaml_uring_statx_##field##_bytes(value v_statx) { \
+  return caml_copy_int64(ocaml_uring_statx_##field##_native(v_statx)); \
+}
+
+STATX_OPT_GETTER(dio_read_offset_align)
+STATX_OPT_GETTER(subvol)
+STATX_OPT_GETTER(atomic_write_unit_min)
+STATX_OPT_GETTER(atomic_write_unit_max)
+STATX_OPT_GETTER(atomic_write_unit_max_opt)
+STATX_OPT_GETTER(atomic_write_segments_max)
 
 #define STATX_TIME_GETTER(field) \
 int64_t ocaml_uring_statx_##field##_sec_native(value v_statx) { \
